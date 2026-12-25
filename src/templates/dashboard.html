@@ -1185,6 +1185,7 @@ _, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
           code: `{
   "mcpServers": {
     "simple-message-queue": {
+      "type": "http",
       "url": "${base}/mcp",
       "headers": {
         "Authorization": "Bearer YOUR_KEY_ID:YOUR_SECRET"

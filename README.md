@@ -8,7 +8,7 @@ An AWS SQS-compatible message queue server with pluggable storage backends and a
 - [Storage Backends](#storage-backends)
 - [Configuration](#configuration)
 - [Client Usage](#client-usage)
-- [MCP Server](#mcp-server)
+- [AI Agents & MCP](#ai-agents--mcp)
 - [Supported SQS Operations](#supported-sqs-operations)
 - [Development & Testing](#development--testing)
 - [License](#license)
@@ -101,26 +101,62 @@ for (const message of Messages) {
 }
 ```
 
-## MCP Server
+## AI Agents & MCP
 
-Simple Message Queue exposes a built-in Streamable HTTP [Model Context Protocol](https://modelcontextprotocol.io/) endpoint at `POST /mcp` for AI agents.
+Simple Message Queue includes a built-in Streamable HTTP [Model Context Protocol](https://modelcontextprotocol.io/) server at `POST /mcp`. Agents connect directly over HTTPS with an Access Key — no local proxy or sidecar required — and automatically discover all queue tools and read-only resources.
+
+### 1. Create an Access Key
+
+Open the web console → **Access Keys** → **Create Key** (or use your `ADMIN_USERNAME` and `ADMIN_PASSWORD`). Pass the pair as `Authorization: Bearer <access_key_id>:<secret_access_key>` (or `X-API-Key`).
+
+### 2. Connect Your Agent
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http smq http://localhost:8080/mcp \
+  --header "Authorization: Bearer YOUR_KEY_ID:YOUR_SECRET"
+```
+
+**Cursor / VS Code / Windsurf (`mcp.json`)**
 
 ```json
 {
   "mcpServers": {
     "simple-message-queue": {
+      "type": "http",
       "url": "http://localhost:8080/mcp",
       "headers": {
-        "Authorization": "Bearer <access_key_id>:<secret_access_key>"
+        "Authorization": "Bearer YOUR_KEY_ID:YOUR_SECRET"
       }
     }
   }
 }
 ```
 
-- **Auth:** `Authorization: Bearer <access_key_id>:<secret_access_key>` (or `X-API-Key`) using any active Access Key created in the console, or admin credentials.
-- **Tools:** `list_queues`, `get_queue`, `create_queue`, `delete_queue`, `purge_queue`, `send_message`, `receive_messages`, `delete_message`, `peek_messages`, `redrive_dlq`.
-- **Resources:** `smq://queues` and `smq://queues/{name}`.
+### 3. Starter Prompts
+
+- **Inspect queues:** `"List all queues in Simple MQ and flag any with messages in flight or sitting in a dead-letter queue."`
+- **Debug without consuming:** `"Peek the latest 10 messages in orders-dlq, summarize why they look malformed, and don't consume them."`
+- **Replay failed jobs:** `"Redrive up to 20 messages from orders-dlq back to its source queue and confirm the new queue depth."`
+- **Provision & smoke-test:** `"Create a FIFO queue called billing-events.fifo with content-based deduplication, send a test event in group 'smoke', receive it, and delete it."`
+
+### 4. Tools & Resources
+
+| Tool | Purpose | Mode |
+|---|---|---|
+| `list_queues` | List queues and live counts (available, in-flight, delayed) | Read-only |
+| `get_queue` | Inspect queue attributes, URL, DLQ link, and depth | Read-only |
+| `peek_messages` | Inspect messages without locking or consuming them | Read-only |
+| `create_queue` | Create a standard or `.fifo` queue (with optional DLQ) | Write |
+| `send_message` | Publish a message (delay, FIFO group/dedup supported) | Write |
+| `receive_messages` | Poll and lock up to 10 messages (returns `receipt_handle`) | Write |
+| `delete_message` | Acknowledge and delete a received message | Destructive |
+| `redrive_dlq` | Move dead-letter messages back to their source queue | Write |
+| `purge_queue` | Empty all messages from a queue | Destructive |
+| `delete_queue` | Permanently delete a queue and its messages | Destructive |
+
+Read-only resources: `smq://queues` (all queues and depths) and `smq://queues/{name}` (attributes + up to 50 peeked messages).
 
 ## Supported SQS Operations
 
