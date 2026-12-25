@@ -1,29 +1,23 @@
 # Simple Message Queue
 
-SQS SDK-compatible queue server with storage adapters for SQLite, PostgreSQL, ScyllaDB (Alternator), and in-memory storage.
+SQS-compatible queue server with storage adapters for SQLite, PostgreSQL, ScyllaDB (Alternator / DynamoDB), and in-memory storage.
 
-## Usage
+## Docker
 
-### Docker
-
-#### SQLite (Default)
 ```bash
+# SQLite (default)
 docker compose up -d
-```
 
-#### PostgreSQL
-```bash
+# PostgreSQL
 docker compose -f docker-compose.postgres.yml up -d
-```
 
-#### ScyllaDB (Alternator)
-```bash
+# ScyllaDB (Alternator)
 docker compose -f docker-compose.scylla.yml up -d
 ```
 
-The server will be available at `http://localhost:8080`.
+The server and web dashboard listen on `http://localhost:8080`.
 
-### Local Development
+## Local Development
 
 ```bash
 blood build --release smq_server.main -o ./bin/smq
@@ -41,64 +35,54 @@ STORAGE_ADAPTER=scylla SCYLLA_ENDPOINT="http://localhost:8000" ./bin/smq
 STORAGE_ADAPTER=memory ./bin/smq
 ```
 
-### Configuration
+## Configuration
 
-Environment variables:
-- `STORAGE_ADAPTER`: `sqlite` (default), `postgres`, `scylla`, `dynamodb`, or `memory`
-- `SQLITE_DB_PATH`: Path to SQLite database file (default: `./smq.db`)
-- `DATABASE_URL`: PostgreSQL connection string (for `postgres` adapter)
-- `SCYLLA_ENDPOINT`: ScyllaDB Alternator or DynamoDB endpoint URL (for `scylla` / `dynamodb`)
-- `PORT`: Server port (default: `8080`)
-- `BASE_URL`: Base URL for queue URLs (default: `http://localhost:PORT`)
-- `ADMIN_USERNAME` / `ADMIN_PASSWORD`: Web console credentials
-- `SMQ_DEV`: Set to `1` for live template reload during local development
+- `STORAGE_ADAPTER` — `sqlite` (default), `postgres`, `scylla`, `dynamodb`, or `memory`
+- `SQLITE_DB_PATH` — SQLite file path (default: `./smq.db`)
+- `DATABASE_URL` — PostgreSQL connection string
+- `SCYLLA_ENDPOINT` — ScyllaDB Alternator or DynamoDB endpoint URL
+- `PORT` — Server port (default: `8080`)
+- `BASE_URL` — Base URL for queue URLs (default: `http://localhost:PORT`)
+- `ADMIN_USERNAME` / `ADMIN_PASSWORD` — Web dashboard credentials
+- `SMQ_DEV` — Set to `1` for live template reload during development
 
-## Example Usage
-
-### TypeScript (AWS SDK v3)
+## Example (AWS SDK v3)
 
 ```typescript
 import { SQSClient, SendMessageCommand, ReceiveMessageCommand, DeleteMessageCommand } from "@aws-sdk/client-sqs";
 
-const sqsClient = new SQSClient({
+const sqs = new SQSClient({
   region: "us-east-1",
   endpoint: "http://localhost:8080",
-  credentials: {
-    accessKeyId: "fake",
-    secretAccessKey: "fake"
-  }
+  credentials: { accessKeyId: "fake", secretAccessKey: "fake" }
 });
 
-await sqsClient.send(new SendMessageCommand({
+await sqs.send(new SendMessageCommand({
   QueueUrl: "http://localhost:8080/my-queue",
   MessageBody: JSON.stringify({ id: "123", data: "Hello World" })
 }));
 
-const response = await sqsClient.send(new ReceiveMessageCommand({
+const { Messages = [] } = await sqs.send(new ReceiveMessageCommand({
   QueueUrl: "http://localhost:8080/my-queue",
   MaxNumberOfMessages: 10,
   WaitTimeSeconds: 20
 }));
 
-for (const message of response.Messages || []) {
+for (const message of Messages) {
   console.log("Received:", message.Body);
-  await sqsClient.send(new DeleteMessageCommand({
+  await sqs.send(new DeleteMessageCommand({
     QueueUrl: "http://localhost:8080/my-queue",
     ReceiptHandle: message.ReceiptHandle
   }));
 }
 ```
 
-## Dashboard
-
-Access the web dashboard at `http://localhost:8080`.
-
 ## Tests
 
 ```bash
-# Unit + storage contract tests
+# Unit and shared storage contract tests
 blood test
 
-# End-to-end AWS SDK v3 suite (memory, sqlite, postgres, scylla, or all)
+# End-to-end AWS SDK v3 suite (memory | sqlite | postgres | scylla | all)
 ./scripts/test-e2e.sh all
 ```
