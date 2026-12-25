@@ -2,13 +2,18 @@
 
 SQS-compatible queue server with storage adapters for SQLite, PostgreSQL, ScyllaDB (Alternator / DynamoDB), and in-memory storage.
 
-- [Docker](#docker)
-- [Local Development](#local-development)
-- [Configuration](#configuration)
-- [Example (AWS SDK v3)](#example-aws-sdk-v3)
+## Contents
+
+- [Usage](#usage)
+  - [Docker](#docker)
+  - [Local Development](#local-development)
+  - [Configuration](#configuration)
+- [Example](#example)
 - [Tests](#tests)
 
-## Docker
+## Usage
+
+### Docker
 
 ```bash
 # SQLite (default)
@@ -23,7 +28,7 @@ docker compose -f docker-compose.scylla.yml up -d
 
 The server and web dashboard listen on `http://localhost:8080`.
 
-## Local Development
+### Local Development
 
 ```bash
 blood build --release smq_server.main -o ./bin/smq
@@ -41,7 +46,7 @@ STORAGE_ADAPTER=scylla SCYLLA_ENDPOINT="http://localhost:8000" ./bin/smq
 STORAGE_ADAPTER=memory ./bin/smq
 ```
 
-## Configuration
+### Configuration
 
 - `STORAGE_ADAPTER`: `sqlite` (default), `postgres`, `scylla`, `dynamodb`, or `memory`
 - `SQLITE_DB_PATH`: SQLite file path (default: `./smq.db`)
@@ -54,7 +59,9 @@ STORAGE_ADAPTER=memory ./bin/smq
 - `SMQ_AUTH_MODE`: `auto` (default), `strict`, or `none`
 - `SMQ_DEV`: Set to `1` for live template reload during development
 
-## Example (AWS SDK v3)
+## Example
+
+### TypeScript (AWS SDK v3)
 
 ```typescript
 import { SQSClient, SendMessageCommand, ReceiveMessageCommand, DeleteMessageCommand } from "@aws-sdk/client-sqs";
