@@ -1,6 +1,7 @@
 # Stage 1: Build native Blood binary
-FROM debian:bookworm-slim AS builder
+FROM ubuntu:24.04 AS builder
 
+ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git clang lld && rm -rf /var/lib/apt/lists/*
 
@@ -18,8 +19,9 @@ RUN blood pkg fetch --offline || blood pkg fetch
 RUN blood build --release smq_server.main -o /build/simple-message-queue
 
 # Stage 2: Minimal runtime image (zero CGO / zero libsqlite3 dependency)
-FROM debian:bookworm-slim
+FROM ubuntu:24.04
 
+ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates wget && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 101 app \
