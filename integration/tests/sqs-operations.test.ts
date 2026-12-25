@@ -301,13 +301,14 @@ describe("SQS Core Operations", () => {
       });
 
       const setCookieHeader = loginResponse.headers.get('set-cookie');
-      expect(setCookieHeader).toContain('sqs_session=authenticated');
+      expect(setCookieHeader).toContain('sqs_session=');
+      const sessionCookie = setCookieHeader!.split(';')[0];
 
       const createKeyResponse = await fetch(`${baseUrl}/api/auth/access-keys`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Cookie': 'sqs_session=authenticated'
+          'Cookie': sessionCookie
         },
         body: JSON.stringify({
           name: 'integration-test-key',

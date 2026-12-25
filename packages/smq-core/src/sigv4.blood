@@ -1,0 +1,232 @@
+namespace smq_core;
+
+@derive(Eq)
+pub struct SigV4Data {
+    pub access_key_id: str
+    pub date: str
+    pub aws_region: str
+    pub service: str
+    pub signed_headers: str
+    pub signature: str
+    pub timestamp: str
+}
+
+@derive(Eq)
+pub enum SigV4Error {
+    MissingHeader
+    UnsupportedScheme
+    MalformedCredential
+}
+
+pub fn constant_time_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let diff = 0u8
+    for i in 0u64..a.len() {
+        diff = diff | (a[i] ^ b[i])
+    }
+    diff == 0u8
+}
+
+pub fn extract_aws_signature(auth_header: str, amz_date: str) -> SigV4Data fails { SigV4Error } {
+    if auth_header.is_empty() {
+        fail .MissingHeader
+    }
+    let prefix = "AWS4-HMAC-SHA256 "
+    if !auth_header.starts_with(prefix) {
+        fail .UnsupportedScheme
+    }
+
+    let rest = auth_header[prefix.len()..auth_header.len()].clone()
+    let parts = rest.split(",")
+
+    let access_key_id = ""
+    let date = ""
+    let aws_region = ""
+    let service = ""
+    let signed_headers = ""
+    let signature = ""
+
+    for i in 0u64..parts.len() {
+        let item = parts[i].trim()
+        let eq_pos = try { item.find("=")? } catch { NotFound => continue }
+        let k = item[0..eq_pos].clone().trim()
+        let v = item[eq_pos + 1..item.len()].clone().trim()
+        if k == "Credential" {
+            let cred = v.split("/")
+            if cred.len() < 4u64 {
+                fail .MalformedCredential
+            }
+            access_key_id = cred[0].clone()
+            date = cred[1].clone()
+            aws_region = cred[2].clone()
+            service = cred[3].clone()
+        } else if k == "SignedHeaders" {
+            signed_headers = v.clone()
+        } else if k == "Signature" {
+            signature = v.clone()
+        }
+    }
+
+    if access_key_id.is_empty() || signature.is_empty() || signed_headers.is_empty() {
+        fail .MalformedCredential
+    }
+
+    SigV4Data {
+        access_key_id,
+        date,
+        aws_region,
+        service,
+        signed_headers,
+        signature,
+        timestamp: amz_date.clone(),
+    }
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bs = std.bytes.of_str(s)
+    for i in 0u64..bs.len() {
+        let c = bs[i]
+        if c >= 'A' && c <= 'Z' {
+            out.push_byte(c + 32u8)
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn sigv4_uri_encode(s: str, encode_slash: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bs = std.bytes.of_str(s)
+    for i in 0u64..bs.len() {
+        let c = bs[i]
+        let unreserved = (c >= 'A' && c <= 'Z')
+            || (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9')
+            || c == '-'
+            || c == '_'
+            || c == '.'
+            || c == '~'
+            || (!encode_slash && c == '/')
+        if unreserved {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper((c >> 4u8).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((c & 0x0fu8).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn canonical_query_string(raw_query: str) -> str {
+    if raw_query.is_empty() {
+        return ""
+    }
+    let pairs: Vec<str> = []
+    let items = raw_query.split("&")
+    for i in 0u64..items.len() {
+        let item = items[i]
+        if item.is_empty() {
+            continue
+        }
+        let eq = try { item.find("=")? } catch { NotFound => item.len() }
+        if eq < item.len() {
+            let k = item[0..eq].clone()
+            let v = item[eq + 1..item.len()].clone()
+            pairs.push("${sigv4_uri_encode(k, true)}=${sigv4_uri_encode(v, true)}")
+        } else {
+            pairs.push("${sigv4_uri_encode(item, true)}=")
+        }
+    }
+    pairs.sort()
+    std.text.join(pairs, "&")
+}
+
+pub fn calculate_sigv4_signature(
+    method: str,
+    path: str,
+    raw_query: str,
+    headers_lower: Map<str, str>,
+    body: [u8],
+    secret_key: str,
+    sig: SigV4Data,
+) -> str {
+    let canonical_uri = if path.is_empty() { "/" } else { sigv4_uri_encode(path, false) }
+    let canonical_query = canonical_query_string(raw_query)
+
+    let hdr_buf = std.bytes.Bytes.with_capacity(256u64)
+    let signed_list = sig.signed_headers.split(";")
+    for i in 0u64..signed_list.len() {
+        let hname = ascii_lower(signed_list[i].trim())
+        let hval = (headers_lower.get_cloned(hname) ?? "").trim()
+        hdr_buf.push_str(hname)
+        hdr_buf.push_byte(':')
+        hdr_buf.push_str(hval)
+        hdr_buf.push_byte('\n')
+    }
+    let canonical_headers = hdr_buf.to_str() ?? ""
+
+    let payload_hash = if headers_lower.get_cloned("x-amz-content-sha256") is .Some(preset) && !preset.is_empty() {
+        preset
+    } else {
+        std.enc.hex_32(std.crypto.sha256(body))
+    }
+
+    let canon = std.bytes.Bytes.with_capacity(512u64)
+    canon.push_str(method)
+    canon.push_byte('\n')
+    canon.push_str(canonical_uri)
+    canon.push_byte('\n')
+    canon.push_str(canonical_query)
+    canon.push_byte('\n')
+    canon.push_str(canonical_headers)
+    canon.push_byte('\n')
+    canon.push_str(sig.signed_headers)
+    canon.push_byte('\n')
+    canon.push_str(payload_hash)
+
+    let canon_hash = std.enc.hex_32(std.crypto.sha256(canon.view_of()))
+
+    let scope = "${sig.date}/${sig.aws_region}/${sig.service}/aws4_request"
+    let sts = std.bytes.Bytes.with_capacity(256u64)
+    sts.push_str("AWS4-HMAC-SHA256\n")
+    sts.push_str(sig.timestamp)
+    sts.push_byte('\n')
+    sts.push_str(scope)
+    sts.push_byte('\n')
+    sts.push_str(canon_hash)
+
+    let k_secret = std.bytes.of_str("AWS4${secret_key}")
+    let k_date = std.crypto.hmac_sha256(k_secret, std.bytes.of_str(sig.date))
+    let k_region = std.crypto.hmac_sha256(k_date, std.bytes.of_str(sig.aws_region))
+    let k_service = std.crypto.hmac_sha256(k_region, std.bytes.of_str(sig.service))
+    let k_signing = std.crypto.hmac_sha256(k_service, std.bytes.of_str("aws4_request"))
+    let sig_bytes = std.crypto.hmac_sha256(k_signing, sts.view_of())
+
+    std.enc.hex_32(sig_bytes)
+}
+
+pub fn verify_aws_signature(
+    method: str,
+    path: str,
+    raw_query: str,
+    headers_lower: Map<str, str>,
+    body: [u8],
+    secret_key: str,
+    sig: SigV4Data,
+) -> bool {
+    let expected = calculate_sigv4_signature(
+        method,
+        path,
+        raw_query,
+        headers_lower,
+        body,
+        secret_key,
+        sig,
+    )
+    constant_time_eq(std.bytes.of_str(sig.signature), std.bytes.of_str(expected))
+}

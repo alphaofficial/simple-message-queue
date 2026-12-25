@@ -1,0 +1,153 @@
+namespace smq_core;
+
+@derive(Eq)
+pub struct MessageAttribute {
+    pub data_type: str
+    pub string_value: Option<str>
+    pub binary_value: Option<Vec<u8>>
+}
+
+pub struct Message {
+    pub id: str
+    pub queue_name: str
+    pub body: str
+    pub attributes: Map<str, str>
+    pub message_attributes: Map<str, MessageAttribute>
+    pub receipt_handle: str
+    pub receive_count: u32
+    pub max_receive_count: u32
+    pub created_at_ms: i64
+    pub available_at_ms: i64
+    pub visible_at_ms: i64
+    pub delay_seconds: u32
+    pub md5_of_body: str
+    pub md5_of_attributes: str
+    pub message_group_id: Option<str>
+    pub message_deduplication_id: Option<str>
+    pub sequence_number: Option<str>
+    pub deduplication_hash: Option<str>
+}
+
+pub struct Queue {
+    pub name: str
+    pub url: str
+    pub attributes: Map<str, str>
+    pub visibility_timeout_seconds: u32
+    pub message_retention_period: u32
+    pub max_receive_count: u32
+    pub delay_seconds: u32
+    pub receive_message_wait_time_seconds: u32
+    pub dead_letter_queue_name: Option<str>
+    pub redrive_policy: Option<str>
+    pub created_at_ms: i64
+    pub last_modified_at_ms: i64
+    pub fifo_queue: bool
+    pub content_based_deduplication: bool
+    pub deduplication_scope: str
+    pub fifo_throughput_limit: str
+}
+
+@derive(Copy, Eq)
+pub struct QueueStats {
+    pub available: u64
+    pub in_flight: u64
+    pub delayed: u64
+}
+
+pub struct AccessKey {
+    pub access_key_id: str
+    pub secret_access_key: str
+    pub name: str
+    pub description: str
+    pub active: bool
+    pub created_at_ms: i64
+    pub last_used_at_ms: Option<i64>
+}
+
+pub struct VisibilityUpdate {
+    pub receipt_handle: str
+    pub new_visible_at_ms: i64
+}
+
+pub struct ReceiveQuery {
+    pub queue_name: str
+    pub max_messages: u32
+    pub visibility_timeout_ms: i64
+    pub now_ms: i64
+    pub is_fifo: bool
+    pub max_receive_count: u32
+    pub dlq_name: Option<str>
+}
+
+@derive(Eq)
+pub enum SendOutcome {
+    Inserted
+    Deduplicated { message_id: str, sequence_number: Option<str> }
+}
+
+@derive(Eq)
+pub struct SqsError {
+    pub code: str
+    pub message: str
+    pub status: u16
+}
+
+pub fn sqs_error(code: str, message: str, status: u16) -> SqsError {
+    SqsError { code: code.clone(), message: message.clone(), status }
+}
+
+pub fn sqs_bad_request(code: str, message: str) -> SqsError {
+    SqsError { code: code.clone(), message: message.clone(), status: 400u16 }
+}
+
+pub fn sqs_internal(message: str) -> SqsError {
+    SqsError { code: "InternalError", message: message.clone(), status: 500u16 }
+}
+
+pub fn sqs_forbidden(code: str, message: str) -> SqsError {
+    SqsError { code: code.clone(), message: message.clone(), status: 403u16 }
+}
+
+pub fn default_queue(name: str, url: str, now_ms: i64) -> Queue {
+    Queue {
+        name: name.clone(),
+        url: url.clone(),
+        attributes: Map.new(),
+        visibility_timeout_seconds: 30u32,
+        message_retention_period: 1209600u32,
+        max_receive_count: 0u32,
+        delay_seconds: 0u32,
+        receive_message_wait_time_seconds: 0u32,
+        dead_letter_queue_name: .None,
+        redrive_policy: .None,
+        created_at_ms: now_ms,
+        last_modified_at_ms: now_ms,
+        fifo_queue: false,
+        content_based_deduplication: false,
+        deduplication_scope: "queue",
+        fifo_throughput_limit: "perQueue",
+    }
+}
+
+pub fn extract_queue_name_from_url(queue_url: str) -> str {
+    if queue_url.is_empty() {
+        return ""
+    }
+    let trimmed = queue_url.trim()
+    let end = if trimmed.ends_with("/") {
+        trimmed.len() - 1
+    } else {
+        trimmed.len()
+    }
+    let slice = trimmed[0..end].clone()
+    let parts = slice.split("/")
+    if parts.is_empty() {
+        return ""
+    }
+    let last = parts[parts.len() - 1]
+    if last.contains("?") {
+        let qparts = last.split("?")
+        return qparts[0].clone()
+    }
+    last.clone()
+}

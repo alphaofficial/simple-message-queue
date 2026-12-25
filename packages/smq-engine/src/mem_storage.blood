@@ -1,0 +1,447 @@
+namespace smq_engine;
+
+priv struct DedupEntry {
+    message_id: str
+    sequence_number: Option<str>
+    expires_at_ms: i64
+}
+
+priv struct MemState {
+    queues: Map<str, smq_core.Queue>
+    messages: Map<str, Vec<smq_core.Message>>
+    dedup: Map<str, DedupEntry>
+    access_keys: Map<str, smq_core.AccessKey>
+}
+
+priv fn init_mem_state() -> std.sync.Shared<std.sync.Mutex<MemState>> {
+    std.sync.Shared.new_mutex(MemState {
+        queues: Map.new(),
+        messages: Map.new(),
+        dedup: Map.new(),
+        access_keys: Map.new(),
+    })
+}
+
+priv fn release_mem_state(move s: std.sync.Shared<std.sync.Mutex<MemState>>) {
+    std.sync.Shared.release_mutex(move s)
+}
+
+pub layer MemStorage: smq_core.SmqStorage needs { std.sys.Random } {
+    let state: std.sync.Shared<std.sync.Mutex<MemState>> = init_mem_state()
+    defer release_mem_state(move state)
+
+    fn create_queue(queue: smq_core.Queue) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if s.queues.contains(queue.name) {
+                fail .QueueAlreadyExists { name: queue.name.clone() }
+            }
+            let name = queue.name.clone()
+            s.queues.insert(name.clone(), queue.clone())
+            s.messages.insert(name, [])
+        }
+    }
+
+    fn delete_queue(queue_name: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let dlq_opt: Option<str> = if s.queues.get_view(queue_name) is .Some(q) {
+                q.dead_letter_queue_name.clone()
+            } else {
+                .None
+            }
+            s.queues.remove(queue_name)
+            s.messages.remove(queue_name)
+            if dlq_opt is .Some(dlq) && !dlq.is_empty() {
+                s.queues.remove(dlq)
+                s.messages.remove(dlq)
+            }
+            ()
+        }
+    }
+
+    fn get_queue(queue_name: str) -> Option<smq_core.Queue> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { s =>
+            s.queues.get_cloned(queue_name)
+        }
+    }
+
+    fn list_queues(prefix: str) -> Vec<smq_core.Queue> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { s =>
+            let out: Vec<smq_core.Queue> = []
+            let keys = s.queues.keys_view()
+            for i in 0u64..keys.len() {
+                let k = keys[i]
+                if prefix.is_empty() || k.starts_with(prefix) {
+                    if s.queues.get_cloned(k) is .Some(q) {
+                        out.push(move q)
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    fn update_queue_attributes(queue: smq_core.Queue) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if !s.queues.contains(queue.name) {
+                fail .QueueDoesNotExist { name: queue.name.clone() }
+            }
+            s.queues.insert(queue.name.clone(), queue.clone())
+        }
+    }
+
+    fn get_queue_stats(queue_name: str, now_ms: i64) -> smq_core.QueueStats fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { s =>
+            let avail = 0u64
+            let inflight = 0u64
+            let delayed = 0u64
+            if s.messages.get_view(queue_name) is .Some(msgs) {
+                for i in 0u64..msgs.len() {
+                    let m = msgs[i]
+                    if m.available_at_ms > now_ms {
+                        delayed += 1u64
+                    } else if m.visible_at_ms > now_ms {
+                        inflight += 1u64
+                    } else {
+                        avail += 1u64
+                    }
+                }
+            }
+            smq_core.QueueStats { available: avail, in_flight: inflight, delayed }
+        }
+    }
+
+    fn send_message(msg: smq_core.Message, dedup_window_ms: i64) -> smq_core.SendOutcome fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if !s.queues.contains(msg.queue_name) {
+                fail .QueueDoesNotExist { name: msg.queue_name.clone() }
+            }
+            if msg.deduplication_hash is .Some(dh) && !dh.is_empty() {
+                let dkey = "${msg.queue_name}:${dh}"
+                if s.dedup.get_cloned(dkey) is .Some(prev) {
+                    if prev.expires_at_ms > msg.created_at_ms {
+                        return .Deduplicated {
+                            message_id: prev.message_id,
+                            sequence_number: prev.sequence_number,
+                        }
+                    }
+                }
+                s.dedup.insert(
+                    dkey,
+                    DedupEntry {
+                        message_id: msg.id.clone(),
+                        sequence_number: msg.sequence_number.clone(),
+                        expires_at_ms: msg.created_at_ms + dedup_window_ms,
+                    },
+                )
+            }
+            let msgs = s.messages.remove(msg.queue_name) ?? []
+            msgs.push(msg.clone())
+            s.messages.insert(msg.queue_name.clone(), move msgs)
+            .Inserted
+        }
+    }
+
+    fn send_message_batch(msgs: Vec<smq_core.Message>, dedup_window_ms: i64) -> Vec<smq_core.SendOutcome> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let outcomes: Vec<smq_core.SendOutcome> = []
+            for i in 0u64..msgs.len() {
+                let msg = msgs[i].clone()
+                let is_dup = false
+                if msg.deduplication_hash is .Some(dh) && !dh.is_empty() {
+                    let dkey = "${msg.queue_name}:${dh}"
+                    if s.dedup.get_cloned(dkey) is .Some(prev) {
+                        if prev.expires_at_ms > msg.created_at_ms {
+                            outcomes.push(.Deduplicated {
+                                message_id: prev.message_id,
+                                sequence_number: prev.sequence_number,
+                            })
+                            is_dup = true
+                        }
+                    }
+                    if !is_dup {
+                        s.dedup.insert(
+                            dkey,
+                            DedupEntry {
+                                message_id: msg.id.clone(),
+                                sequence_number: msg.sequence_number.clone(),
+                                expires_at_ms: msg.created_at_ms + dedup_window_ms,
+                            },
+                        )
+                    }
+                }
+                if !is_dup {
+                    let qmsgs = s.messages.remove(msg.queue_name) ?? []
+                    qmsgs.push(msg.clone())
+                    s.messages.insert(msg.queue_name.clone(), move qmsgs)
+                    outcomes.push(.Inserted)
+                }
+            }
+            outcomes
+        }
+    }
+
+    fn receive_messages(req: smq_core.ReceiveQuery) -> Vec<smq_core.Message> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let msgs = s.messages.remove(req.queue_name) ?? []
+            let remaining: Vec<smq_core.Message> = []
+            let dlq_moves: Vec<smq_core.Message> = []
+            let locked_groups: Set<str> = Set.new()
+
+            if req.is_fifo {
+                for i in 0u64..msgs.len() {
+                    let m = msgs[i]
+                    if m.visible_at_ms > req.now_ms && m.available_at_ms <= req.now_ms {
+                        if m.message_group_id is .Some(gid) {
+                            locked_groups.insert(gid.clone())
+                        }
+                    }
+                }
+            }
+
+            let out: Vec<smq_core.Message> = []
+            for i in 0u64..msgs.len() {
+                let m = msgs[i].clone()
+                if req.max_receive_count > 0u32 && m.receive_count >= req.max_receive_count && m.visible_at_ms <= req.now_ms {
+                    if req.dlq_name is .Some(dlq) && !dlq.is_empty() {
+                        m.queue_name = dlq.clone()
+                        m.id = new_uuid_str()
+                        m.receipt_handle = new_uuid_str()
+                        m.receive_count = 0u32
+                        m.visible_at_ms = req.now_ms
+                        dlq_moves.push(move m)
+                        continue
+                    }
+                }
+
+                let group_blocked = if req.is_fifo {
+                    if m.message_group_id is .Some(gid) {
+                        locked_groups.contains(gid)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+
+                if out.len() < req.max_messages.to_u64() && m.visible_at_ms <= req.now_ms && !group_blocked {
+                    m.receive_count += 1u32
+                    m.receipt_handle = new_uuid_str()
+                    m.visible_at_ms = req.now_ms + req.visibility_timeout_ms
+                    out.push(m.clone())
+                }
+                remaining.push(move m)
+            }
+
+            s.messages.insert(req.queue_name.clone(), move remaining)
+            if req.dlq_name is .Some(dlq) && !dlq_moves.is_empty() {
+                if s.queues.contains(dlq) {
+                    let dmsgs = s.messages.remove(dlq) ?? []
+                    for i in 0u64..dlq_moves.len() {
+                        dmsgs.push(dlq_moves[i].clone())
+                    }
+                    s.messages.insert(dlq.clone(), move dmsgs)
+                }
+            }
+            out
+        }
+    }
+
+    fn delete_message(queue_name: str, receipt_handle: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let msgs = s.messages.remove(queue_name) ?? []
+            let kept: Vec<smq_core.Message> = []
+            let found = false
+            for i in 0u64..msgs.len() {
+                if !found && msgs[i].receipt_handle == receipt_handle {
+                    found = true
+                } else {
+                    kept.push(msgs[i].clone())
+                }
+            }
+            s.messages.insert(queue_name.clone(), move kept)
+            if !found {
+                fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
+            }
+        }
+    }
+
+    fn delete_message_batch(queue_name: str, handles: Vec<str>) -> Vec<str> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let wanted: Set<str> = Set.new()
+            for i in 0u64..handles.len() {
+                wanted.insert(handles[i].clone())
+            }
+            let msgs = s.messages.remove(queue_name) ?? []
+            let kept: Vec<smq_core.Message> = []
+            let deleted: Vec<str> = []
+            for i in 0u64..msgs.len() {
+                if wanted.contains(msgs[i].receipt_handle) {
+                    deleted.push(msgs[i].receipt_handle.clone())
+                } else {
+                    kept.push(msgs[i].clone())
+                }
+            }
+            s.messages.insert(queue_name.clone(), move kept)
+            deleted
+        }
+    }
+
+    fn change_visibility(queue_name: str, receipt_handle: str, new_visible_at_ms: i64) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let msgs = s.messages.remove(queue_name) ?? []
+            let found = false
+            for i in 0u64..msgs.len() {
+                if msgs[i].receipt_handle == receipt_handle {
+                    msgs[i].visible_at_ms = new_visible_at_ms
+                    found = true
+                }
+            }
+            s.messages.insert(queue_name.clone(), move msgs)
+            if !found {
+                fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
+            }
+        }
+    }
+
+    fn change_visibility_batch(queue_name: str, entries: Vec<smq_core.VisibilityUpdate>) -> Vec<str> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let map: Map<str, i64> = Map.new()
+            for i in 0u64..entries.len() {
+                map.insert(entries[i].receipt_handle.clone(), entries[i].new_visible_at_ms)
+            }
+            let msgs = s.messages.remove(queue_name) ?? []
+            let updated: Vec<str> = []
+            for i in 0u64..msgs.len() {
+                if map.get_cloned(msgs[i].receipt_handle) is .Some(nv) {
+                    msgs[i].visible_at_ms = nv
+                    updated.push(msgs[i].receipt_handle.clone())
+                }
+            }
+            s.messages.insert(queue_name.clone(), move msgs)
+            updated
+        }
+    }
+
+    fn sweep_dlq(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
+        0u64
+    }
+
+    fn sweep_expired(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
+        0u64
+    }
+
+    fn redrive_messages(dlq_name: str, message_ids: Vec<str>, source_queue: str, now_ms: i64) -> u64 fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let wanted: Set<str> = Set.new()
+            for i in 0u64..message_ids.len() {
+                wanted.insert(message_ids[i].clone())
+            }
+            let dlq_msgs = s.messages.remove(dlq_name) ?? []
+            let kept: Vec<smq_core.Message> = []
+            let src_msgs = s.messages.remove(source_queue) ?? []
+            let moved = 0u64
+            for i in 0u64..dlq_msgs.len() {
+                let m = dlq_msgs[i].clone()
+                if wanted.contains(m.id) {
+                    m.queue_name = source_queue.clone()
+                    m.id = new_uuid_str()
+                    m.receipt_handle = new_uuid_str()
+                    m.receive_count = 0u32
+                    m.visible_at_ms = now_ms
+                    m.available_at_ms = now_ms
+                    m.created_at_ms = now_ms
+                    src_msgs.push(move m)
+                    moved += 1u64
+                } else {
+                    kept.push(move m)
+                }
+            }
+            s.messages.insert(dlq_name.clone(), move kept)
+            s.messages.insert(source_queue.clone(), move src_msgs)
+            moved
+        }
+    }
+
+    fn get_source_queue_for_dlq(dlq_name: str) -> str fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { s =>
+            let keys = s.queues.keys_view()
+            for i in 0u64..keys.len() {
+                if s.queues.get_view(keys[i]) is .Some(q) {
+                    if q.dead_letter_queue_name is .Some(d) && d == dlq_name {
+                        return q.name.clone()
+                    }
+                }
+            }
+            fail .SourceQueueNotFound { dlq_name: dlq_name.clone() }
+        }
+    }
+
+    fn list_messages_for_dashboard(queue_name: str, limit: u32) -> Vec<smq_core.Message> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { s =>
+            let out: Vec<smq_core.Message> = []
+            if s.messages.get_view(queue_name) is .Some(msgs) {
+                let take = if msgs.len() < limit.to_u64() { msgs.len() } else { limit.to_u64() }
+                for i in 0u64..take {
+                    out.push(msgs[i].clone())
+                }
+            }
+            out
+        }
+    }
+
+    fn purge_queue(queue_name: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.messages.insert(queue_name.clone(), [])
+        }
+    }
+
+    fn create_access_key(key: smq_core.AccessKey) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.access_keys.insert(key.access_key_id.clone(), key.clone())
+        }
+    }
+
+    fn get_access_key(access_key_id: str) -> Option<smq_core.AccessKey> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { s =>
+            s.access_keys.get_cloned(access_key_id)
+        }
+    }
+
+    fn list_access_keys() -> Vec<smq_core.AccessKey> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { s =>
+            let out: Vec<smq_core.AccessKey> = []
+            let keys = s.access_keys.keys_view()
+            for i in 0u64..keys.len() {
+                if s.access_keys.get_cloned(keys[i]) is .Some(k) {
+                    out.push(move k)
+                }
+            }
+            out
+        }
+    }
+
+    fn deactivate_access_key(access_key_id: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if s.access_keys.get_cloned(access_key_id) is .Some(k) {
+                k.active = false
+                s.access_keys.insert(access_key_id.clone(), move k)
+            }
+        }
+    }
+
+    fn delete_access_key(access_key_id: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.access_keys.remove(access_key_id)
+            ()
+        }
+    }
+
+    fn touch_access_key(access_key_id: str, now_ms: i64) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if s.access_keys.get_cloned(access_key_id) is .Some(k) {
+                k.last_used_at_ms = .Some(now_ms)
+                s.access_keys.insert(access_key_id.clone(), move k)
+            }
+        }
+    }
+}

@@ -1,0 +1,38 @@
+namespace smq_core;
+
+test "fifo_queue_setup_and_validation" {
+    let q = default_queue("orders.fifo", "http://localhost:8080/orders.fifo", 1000)
+    setup_fifo_queue(mut q)?
+    assert q.fifo_queue
+    assert q.deduplication_scope == "queue"
+    assert q.fifo_throughput_limit == "perQueue"
+
+    let bad = default_queue("orders", "http://localhost:8080/orders", 1000)
+    bad.attributes.insert("FifoQueue", "true")
+    let failed = try {
+        setup_fifo_queue(mut bad)?
+        false
+    } catch {
+        SqsError { .. } => true
+    }
+    assert failed
+}
+
+test "fifo_sequence_numbers_strictly_monotonic" {
+    let gen = SequenceGenerator.new()
+    let prev = gen.next(1700000000000)
+    assert prev.len() == 20u64
+    for _ in 0u64..100u64 {
+        let cur = gen.next(1700000000000)
+        assert cur.len() == 20u64
+        assert cur > prev
+        prev = cur
+    }
+}
+
+test "extract_queue_name_from_url_variants" {
+    assert extract_queue_name_from_url("http://localhost:8080/my-queue") == "my-queue"
+    assert extract_queue_name_from_url("http://localhost:8080/queues/orders.fifo/") == "orders.fifo"
+    assert extract_queue_name_from_url("http://localhost:8080/my-queue?Action=SendMessage") == "my-queue"
+    assert extract_queue_name_from_url("") == ""
+}

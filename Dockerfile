@@ -1,16 +1,30 @@
-# Use Go 1.23 bullseye as base image
-FROM golang:1.23-bullseye AS base
+# Stage 1: Build native Blood binary
+FROM debian:bookworm-slim AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl clang lld && rm -rf /var/lib/apt/lists/*
+
+# Install Blood toolchain
+RUN curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+ENV PATH="/root/.blood/bin:${PATH}"
+ENV BLOOD_CC="clang"
 
 WORKDIR /build
+COPY workspace.blood package.lock ./
+COPY packages ./packages
 
-COPY go.mod go.sum ./
+RUN blood pkg fetch --offline || blood pkg fetch
+RUN blood build --release smq_server.main -o /build/simple-message-queue
 
-RUN go mod download
+# Stage 2: Minimal runtime image (zero CGO / zero libsqlite3 dependency)
+FROM debian:bookworm-slim
 
-COPY . .
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates wget && rm -rf /var/lib/apt/lists/*
 
-RUN CGO_ENABLED=1 go build -o simple-message-queue main.go
+WORKDIR /app
+COPY --from=builder /build/simple-message-queue /app/simple-message-queue
+COPY src/templates /app/src/templates
 
 EXPOSE 8080
-
-CMD ["/build/simple-message-queue"]
+CMD ["/app/simple-message-queue"]

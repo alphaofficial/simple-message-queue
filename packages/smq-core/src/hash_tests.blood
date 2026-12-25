@@ -1,0 +1,55 @@
+namespace smq_core;
+
+test "md5_rfc1321_vectors" {
+    assert md5_str_hex("") == "d41d8cd98f00b204e9800998ecf8427e"
+    assert md5_str_hex("a") == "0cc175b9c0f1b6a831c399e269772661"
+    assert md5_str_hex("abc") == "900150983cd24fb0d6963f7d28e17f72"
+    assert md5_str_hex("message digest") == "f96b697d7cb7938d525a2f31aaf161d0"
+    assert md5_str_hex("abcdefghijklmnopqrstuvwxyz") == "c3fcd3d76192e4007dfb496cca67e13b"
+    assert md5_str_hex("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") == "d174ab98d277d9f5a5611c2c9f419d9f"
+}
+
+test "md5_message_attributes_order_independent_and_deterministic" {
+    let a1: Map<str, MessageAttribute> = Map.new()
+    a1.insert("Beta", MessageAttribute { data_type: "Number", string_value: .Some("42"), binary_value: .None })
+    a1.insert("Alpha", MessageAttribute { data_type: "String", string_value: .Some("hello"), binary_value: .None })
+
+    let a2: Map<str, MessageAttribute> = Map.new()
+    a2.insert("Alpha", MessageAttribute { data_type: "String", string_value: .Some("hello"), binary_value: .None })
+    a2.insert("Beta", MessageAttribute { data_type: "Number", string_value: .Some("42"), binary_value: .None })
+
+    let h1 = md5_of_message_attributes(a1)
+    let h2 = md5_of_message_attributes(a2)
+    assert h1 == h2
+    assert h1.len() == 32u64
+}
+
+test "md5_message_attributes_empty" {
+    let empty: Map<str, MessageAttribute> = Map.new()
+    assert md5_of_message_attributes(empty) == ""
+}
+
+test "content_based_dedup_hash_is_order_independent" {
+    let a1: Map<str, MessageAttribute> = Map.new()
+    a1.insert("k2", MessageAttribute { data_type: "String", string_value: .Some("v2"), binary_value: .None })
+    a1.insert("k1", MessageAttribute { data_type: "String", string_value: .Some("v1"), binary_value: .None })
+
+    let a2: Map<str, MessageAttribute> = Map.new()
+    a2.insert("k1", MessageAttribute { data_type: "String", string_value: .Some("v1"), binary_value: .None })
+    a2.insert("k2", MessageAttribute { data_type: "String", string_value: .Some("v2"), binary_value: .None })
+
+    let d1 = content_based_dedup_id("payload", a1)
+    let d2 = content_based_dedup_id("payload", a2)
+    assert d1 == d2
+    assert d1.len() == 64u64
+}
+
+test "dedup_hash_respects_scope" {
+    let q_scope_1 = deduplication_hash("orders.fifo", "queue", .Some("g1"), "d1")
+    let q_scope_2 = deduplication_hash("orders.fifo", "queue", .Some("g2"), "d1")
+    assert q_scope_1 == q_scope_2
+
+    let g_scope_1 = deduplication_hash("orders.fifo", "messageGroup", .Some("g1"), "d1")
+    let g_scope_2 = deduplication_hash("orders.fifo", "messageGroup", .Some("g2"), "d1")
+    assert g_scope_1 != g_scope_2
+}

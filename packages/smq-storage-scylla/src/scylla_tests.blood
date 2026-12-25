@@ -1,0 +1,39 @@
+namespace smq_storage_scylla;
+
+test "scylla_amz_timestamps_and_host_extraction" {
+    let (date_s, amz_dt) = format_amz_timestamps(1700000000000)
+    assert date_s == "20231114"
+    assert amz_dt == "20231114T221320Z"
+
+    assert extract_host_from_endpoint("http://scylla:8000") == "scylla:8000"
+    assert extract_host_from_endpoint("https://dynamodb.us-east-1.amazonaws.com/") == "dynamodb.us-east-1.amazonaws.com"
+}
+
+test "scylla_ddb_attribute_value_roundtrip" {
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    b.push_byte('{')
+    push_av_s(mut b, "name", "orders.fifo", true)
+    push_av_n(mut b, "visibility_timeout_seconds", 45, false)
+    push_av_bool(mut b, "fifo_queue", true, false)
+    b.push_byte('}')
+
+    let c = std.json.Cursor.new(b.view_of())
+    assert av_str(c, "name") == "orders.fifo"
+    assert av_i64(c, "visibility_timeout_seconds") == 45
+    assert av_bool(c, "fifo_queue")
+}
+
+test "scylla_ddb_error_classification" {
+    let cond = DdbReply {
+        status: 400u16,
+        body: std.bytes.of_str("{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"message\":\"failed\"}"),
+    }
+    assert ddb_is_conditional_failed(cond)
+    assert !ddb_is_resource_in_use(cond)
+
+    let exists = DdbReply {
+        status: 400u16,
+        body: std.bytes.of_str("{\"__type\":\"com.amazonaws.dynamodb.v20120810#ResourceInUseException\"}"),
+    }
+    assert ddb_is_resource_in_use(exists)
+}

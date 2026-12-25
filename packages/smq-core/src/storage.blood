@@ -1,0 +1,42 @@
+namespace smq_core;
+
+@derive(Eq)
+pub enum StorageError {
+    QueueAlreadyExists { name: str }
+    QueueDoesNotExist { name: str }
+    ReceiptHandleInvalid { handle: str }
+    MessageNotFound { id: str }
+    SourceQueueNotFound { dlq_name: str }
+    Backend { detail: str }
+}
+
+pub shareable service SmqStorage {
+    fn create_queue(queue: Queue) -> () fails { StorageError };
+    fn delete_queue(queue_name: str) -> () fails { StorageError };
+    fn get_queue(queue_name: str) -> Option<Queue> fails { StorageError };
+    fn list_queues(prefix: str) -> Vec<Queue> fails { StorageError };
+    fn update_queue_attributes(queue: Queue) -> () fails { StorageError };
+    fn get_queue_stats(queue_name: str, now_ms: i64) -> QueueStats fails { StorageError };
+
+    fn send_message(msg: Message, dedup_window_ms: i64) -> SendOutcome fails { StorageError };
+    fn send_message_batch(msgs: Vec<Message>, dedup_window_ms: i64) -> Vec<SendOutcome> fails { StorageError };
+    fn receive_messages(req: ReceiveQuery) -> Vec<Message> fails { StorageError };
+    fn delete_message(queue_name: str, receipt_handle: str) -> () fails { StorageError };
+    fn delete_message_batch(queue_name: str, handles: Vec<str>) -> Vec<str> fails { StorageError };
+    fn change_visibility(queue_name: str, receipt_handle: str, new_visible_at_ms: i64) -> () fails { StorageError };
+    fn change_visibility_batch(queue_name: str, entries: Vec<VisibilityUpdate>) -> Vec<str> fails { StorageError };
+
+    fn sweep_dlq(now_ms: i64, limit: u32) -> u64 fails { StorageError };
+    fn sweep_expired(now_ms: i64, limit: u32) -> u64 fails { StorageError };
+    fn redrive_messages(dlq_name: str, message_ids: Vec<str>, source_queue: str, now_ms: i64) -> u64 fails { StorageError };
+    fn get_source_queue_for_dlq(dlq_name: str) -> str fails { StorageError };
+    fn list_messages_for_dashboard(queue_name: str, limit: u32) -> Vec<Message> fails { StorageError };
+    fn purge_queue(queue_name: str) -> () fails { StorageError };
+
+    fn create_access_key(key: AccessKey) -> () fails { StorageError };
+    fn get_access_key(access_key_id: str) -> Option<AccessKey> fails { StorageError };
+    fn list_access_keys() -> Vec<AccessKey> fails { StorageError };
+    fn deactivate_access_key(access_key_id: str) -> () fails { StorageError };
+    fn delete_access_key(access_key_id: str) -> () fails { StorageError };
+    fn touch_access_key(access_key_id: str, now_ms: i64) -> () fails { StorageError };
+}

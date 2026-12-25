@@ -1,0 +1,118 @@
+namespace smq_protocol;
+
+@derive(Copy, Eq)
+pub enum ProtocolFormat {
+    AwsJson10
+    AwsQueryXml
+}
+
+pub struct SendMessageInput {
+    pub queue_url: str
+    pub body: str
+    pub delay_seconds: Option<u32>
+    pub message_attributes: Map<str, smq_core.MessageAttribute>
+    pub message_group_id: Option<str>
+    pub message_deduplication_id: Option<str>
+}
+
+pub struct SendBatchEntryInput {
+    pub id: str
+    pub body: str
+    pub delay_seconds: Option<u32>
+    pub message_attributes: Map<str, smq_core.MessageAttribute>
+    pub message_group_id: Option<str>
+    pub message_deduplication_id: Option<str>
+}
+
+pub struct ReceiveMessageInput {
+    pub queue_url: str
+    pub max_number_of_messages: u32
+    pub visibility_timeout: Option<u32>
+    pub wait_time_seconds: Option<u32>
+    pub attribute_names: Vec<str>
+    pub message_attribute_names: Vec<str>
+}
+
+pub struct DeleteBatchEntryInput {
+    pub id: str
+    pub receipt_handle: str
+}
+
+pub struct VisibilityBatchEntryInput {
+    pub id: str
+    pub receipt_handle: str
+    pub visibility_timeout: u32
+}
+
+pub enum SqsCommand {
+    CreateQueue { name: str, attributes: Map<str, str> }
+    DeleteQueue { queue_url: str }
+    ListQueues { prefix: str }
+    GetQueueUrl { name: str }
+    SendMessage(SendMessageInput)
+    SendMessageBatch { queue_url: str, entries: Vec<SendBatchEntryInput> }
+    ReceiveMessage(ReceiveMessageInput)
+    DeleteMessage { queue_url: str, receipt_handle: str }
+    DeleteMessageBatch { queue_url: str, entries: Vec<DeleteBatchEntryInput> }
+    ChangeMessageVisibility { queue_url: str, receipt_handle: str, visibility_timeout: u32 }
+    ChangeMessageVisibilityBatch { queue_url: str, entries: Vec<VisibilityBatchEntryInput> }
+    GetQueueAttributes { queue_url: str, attribute_names: Vec<str> }
+    SetQueueAttributes { queue_url: str, attributes: Map<str, str> }
+    PurgeQueue { queue_url: str }
+}
+
+pub struct SendMessageOutput {
+    pub message_id: str
+    pub md5_of_body: str
+    pub md5_of_attributes: str
+    pub message_group_id: Option<str>
+    pub message_deduplication_id: Option<str>
+    pub sequence_number: Option<str>
+}
+
+pub struct SendBatchSuccess {
+    pub id: str
+    pub message_id: str
+    pub md5_of_body: str
+    pub md5_of_attributes: str
+    pub message_group_id: Option<str>
+    pub message_deduplication_id: Option<str>
+    pub sequence_number: Option<str>
+}
+
+pub struct BatchErrorEntry {
+    pub id: str
+    pub sender_fault: bool
+    pub code: str
+    pub message: str
+}
+
+pub struct ReceivedMessageOut {
+    pub message_id: str
+    pub receipt_handle: str
+    pub md5_of_body: str
+    pub md5_of_attributes: str
+    pub body: str
+    pub attributes: Map<str, str>
+    pub message_attributes: Map<str, smq_core.MessageAttribute>
+    pub message_group_id: Option<str>
+    pub message_deduplication_id: Option<str>
+    pub sequence_number: Option<str>
+}
+
+pub enum SqsResult {
+    CreateQueue { queue_url: str }
+    DeleteQueue
+    ListQueues { queue_urls: Vec<str> }
+    GetQueueUrl { queue_url: str }
+    SendMessage(SendMessageOutput)
+    SendMessageBatch { successful: Vec<SendBatchSuccess>, failed: Vec<BatchErrorEntry> }
+    ReceiveMessage { messages: Vec<ReceivedMessageOut> }
+    DeleteMessage
+    DeleteMessageBatch { successful: Vec<str>, failed: Vec<BatchErrorEntry> }
+    ChangeMessageVisibility
+    ChangeMessageVisibilityBatch { successful: Vec<str>, failed: Vec<BatchErrorEntry> }
+    GetQueueAttributes { attributes: Map<str, str> }
+    SetQueueAttributes
+    PurgeQueue
+}

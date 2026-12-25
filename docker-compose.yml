@@ -14,7 +14,6 @@ services:
       - STORAGE_ADAPTER=sqlite
       - SQLITE_DB_PATH=/app/data/smq.db
       - BASE_URL=http://localhost:8080
-      - GIN_MODE=release
       - ADMIN_USERNAME=root
       - ADMIN_PASSWORD=password
     healthcheck:

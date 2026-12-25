@@ -1,1711 +1,1472 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SMQ Console - Enhanced Dashboard</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:ital,wght@0,300..800;1,300..800&display=swap" rel="stylesheet">
-
-    <style>
-        :root {
-            --bg-primary: #0f0f23;
-            --bg-secondary: #1a1a2e;
-            --bg-tertiary: #16213e;
-            --bg-card: #1e1e3f;
-            --accent-blue: #00d4ff;
-            --accent-green: #00ff88;
-            --accent-orange: #ff6b35;
-            --accent-red: #ff3366;
-            --accent-purple: #8b5cf6;
-            --text-primary: #ffffff;
-            --text-secondary: #a0aec0;
-            --text-muted: #718096;
-            --border-color: #2d3748;
-            --border-focus: #4299e1;
-            --shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-        }
-
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        body {
-            font-family: "Google Sans Code", -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
-            background: var(--bg-primary);
-            color: var(--text-primary);
-            line-height: 1.5;
-            font-size: 13px;
-        }
-
-        .header {
-            background: var(--bg-secondary);
-            border-bottom: 1px solid var(--border-color);
-            padding: 12px 20px;
-            position: sticky;
-            top: 0;
-            z-index: 100;
-            box-shadow: var(--shadow);
-        }
-
-        .header-content {
-            max-width: 1200px;
-            margin: 0 auto;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding-left: 1.5em;
-        }
-
-        .header h1 {
-            font-size: 18px;
-            font-weight: 600;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .logo {
-            width: 28px;
-            height: 28px;
-            background: linear-gradient(135deg, var(--accent-blue), var(--accent-green));
-            border-radius: 6px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            font-size: 14px;
-            color: var(--bg-primary);
-        }
-
-        .status-indicator {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 12px;
-            color: var(--text-secondary);
-        }
-
-        .status-dot {
-            width: 6px;
-            height: 6px;
-            border-radius: 50%;
-            background: var(--accent-green);
-            animation: pulse 2s infinite;
-        }
-
-        @keyframes pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.5; }
-        }
-
-        .main {
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 20px;
-        }
-
-        .controls {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 20px;
-            gap: 12px;
-        }
-
-        .control-group {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .btn {
-            background: var(--accent-blue);
-            color: var(--bg-primary);
-            border: none;
-            padding: 8px 16px;
-            border-radius: 5px;
-            cursor: pointer;
-            font-size: 13px;
-            font-weight: 500;
-            transition: all 0.2s ease;
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-
-        .btn:hover {
-            background: #00b8e6;
-            transform: translateY(-1px);
-        }
-
-        .btn-primary {
-            background: var(--accent-green);
-            color: var(--bg-primary);
-        }
-
-        .btn-primary:hover {
-            background: #00e67a;
-        }
-
-        .btn-secondary {
-            background: var(--bg-tertiary);
-            color: var(--text-primary);
-            border: 1px solid var(--border-color);
-        }
-
-        .btn-secondary:hover {
-            background: var(--bg-card);
-            border-color: var(--border-focus);
-        }
-
-        .btn-danger {
-            background: var(--accent-red);
-        }
-
-        .btn-danger:hover {
-            background: #e6002b;
-        }
-
-        .btn-sm {
-            padding: 4px 8px;
-            font-size: 11px;
-        }
-
-        .metrics-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 12px;
-            margin-bottom: 20px;
-        }
-
-        .metric-card {
-            background: var(--bg-card);
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            padding: 16px;
-            position: relative;
-            overflow: hidden;
-        }
-
-        .metric-card::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 2px;
-            background: linear-gradient(90deg, var(--accent-blue), var(--accent-green));
-        }
-
-        .metric-title {
-            font-size: 11px;
-            color: var(--text-secondary);
-            margin-bottom: 6px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            font-weight: 500;
-        }
-
-        .metric-value {
-            font-size: 28px;
-            font-weight: 700;
-            color: var(--text-primary);
-            margin-bottom: 4px;
-        }
-
-        .metric-subtitle {
-            font-size: 11px;
-            color: var(--text-muted);
-        }
-
-        .section {
-            background: var(--bg-card);
-            border: 1px solid var(--border-color);
-            border-radius: 8px;
-            margin-bottom: 20px;
-            overflow: hidden;
-        }
-
-        .section-header {
-            padding: 16px 20px;
-            border-bottom: 1px solid var(--border-color);
-            background: var(--bg-tertiary);
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        .section-title {
-            font-size: 16px;
-            font-weight: 600;
-            color: var(--text-primary);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .section-content {
-            padding: 20px;
-        }
-
-        .queue-grid {
-            display: grid;
-            gap: 12px;
-        }
-
-        .queue-card {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            padding: 16px;
-            transition: all 0.2s ease;
-            position: relative;
-        }
-
-        .queue-card:hover {
-            border-color: var(--accent-blue);
-            transform: translateY(-1px);
-            box-shadow: 0 4px 16px rgba(0, 212, 255, 0.1);
-        }
-
-        .access-key-item {
-            margin-bottom: 16px;
-        }
-
-        .access-key-item:last-child {
-            margin-bottom: 0;
-        }
-
-        .queue-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            margin-bottom: 12px;
-        }
-
-        .queue-name {
-            font-size: 16px;
-            font-weight: 600;
-            color: var(--accent-blue);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .queue-name.clickable {
-            cursor: pointer;
-            transition: color 0.2s ease;
-        }
-
-        .queue-name.clickable:hover {
-            color: var(--accent-green);
-            text-decoration: underline;
-        }
-
-        .queue-type-badge {
-            display: inline-flex;
-            align-items: center;
-            padding: 2px 6px;
-            border-radius: 3px;
-            font-size: 10px;
-            font-weight: 500;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .badge-fifo {
-            background: rgba(139, 92, 246, 0.2);
-            color: var(--accent-purple);
-            border: 1px solid rgba(139, 92, 246, 0.3);
-        }
-
-        .badge-dlq {
-            background: rgba(255, 51, 102, 0.2);
-            color: var(--accent-red);
-            border: 1px solid rgba(255, 51, 102, 0.3);
-        }
-
-        .queue-actions {
-            display: flex;
-            gap: 6px;
-        }
-
-        .queue-url {
-            font-size: 11px;
-            color: var(--text-muted);
-            background: var(--bg-primary);
-            border: 1px solid var(--border-color);
-            border-radius: 4px;
-            padding: 6px 8px;
-            margin: 8px 0;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            position: relative;
-            word-break: break-all;
-        }
-
-        .queue-url:hover {
-            background: var(--bg-tertiary);
-            border-color: var(--accent-blue);
-        }
-
-        .queue-url::after {
-            content: "📋";
-            position: absolute;
-            right: 8px;
-            top: 50%;
-            transform: translateY(-50%);
-            opacity: 0;
-            transition: opacity 0.2s ease;
-        }
-
-        .queue-url:hover::after {
-            opacity: 1;
-        }
-
-        .queue-metrics {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
-            gap: 12px;
-        }
-
-        .queue-metric {
-            text-align: left;
-        }
-
-        .queue-metric-label {
-            font-size: 10px;
-            color: var(--text-muted);
-            margin-bottom: 2px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .queue-metric-value {
-            font-size: 18px;
-            font-weight: 600;
-            color: var(--text-primary);
-        }
-
-        .form-group {
-            margin-bottom: 12px;
-        }
-
-        .form-label {
-            display: block;
-            font-size: 12px;
-            color: var(--text-secondary);
-            margin-bottom: 6px;
-            font-weight: 500;
-        }
-
-        .form-select, .form-textarea, .form-input {
-            width: 100%;
-            background: var(--bg-primary);
-            border: 1px solid var(--border-color);
-            border-radius: 5px;
-            padding: 10px;
-            color: var(--text-primary);
-            font-size: 13px;
-            font-family: inherit;
-            transition: border-color 0.2s ease;
-        }
-
-        .form-select:focus, .form-textarea:focus, .form-input:focus {
-            outline: none;
-            border-color: var(--border-focus);
-        }
-
-        .form-textarea {
-            resize: vertical;
-            min-height: 100px;
-            line-height: 1.4;
-        }
-
-        .form-row {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 12px;
-        }
-
-        .form-checkbox {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            margin-bottom: 12px;
-        }
-
-        .form-checkbox input[type="checkbox"] {
-            width: 16px;
-            height: 16px;
-        }
-
-        .tabs {
-            display: flex;
-            border-bottom: 1px solid var(--border-color);
-            margin-bottom: 20px;
-        }
-
-        .tab {
-            background: none;
-            border: none;
-            padding: 10px 20px;
-            color: var(--text-muted);
-            cursor: pointer;
-            font-size: 13px;
-            font-weight: 500;
-            transition: all 0.2s ease;
-            border-bottom: 2px solid transparent;
-        }
-
-        .tab.active {
-            color: var(--accent-blue);
-            border-bottom-color: var(--accent-blue);
-        }
-
-        .tab:hover {
-            color: var(--text-secondary);
-        }
-
-        .tab-content {
-            display: none;
-        }
-
-        .tab-content.active {
-            display: block;
-        }
-
-        .modal {
-            display: none;
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background: rgba(0, 0, 0, 0.5);
-            z-index: 1000;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .modal.active {
-            display: flex;
-        }
-
-        .modal-content {
-            background: var(--bg-card);
-            border: 1px solid var(--border-color);
-            border-radius: 8px;
-            padding: 24px;
-            max-width: 500px;
-            width: 90%;
-            max-height: 80vh;
-            overflow-y: auto;
-        }
-
-        .modal-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 20px;
-        }
-
-        .modal-title {
-            font-size: 18px;
-            font-weight: 600;
-            color: var(--text-primary);
-        }
-
-        .modal-close {
-            background: none;
-            border: none;
-            color: var(--text-muted);
-            cursor: pointer;
-            font-size: 20px;
-        }
-
-        .modal-close:hover {
-            color: var(--text-primary);
-        }
-
-        .empty-state {
-            text-align: center;
-            padding: 40px 20px;
-            color: var(--text-muted);
-        }
-
-        .empty-state-icon {
-            font-size: 36px;
-            margin-bottom: 12px;
-            opacity: 0.5;
-        }
-
-        .empty-state h3 {
-            font-size: 16px;
-            color: var(--text-secondary);
-            margin-bottom: 6px;
-        }
-
-        .loading {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 30px;
-            color: var(--text-muted);
-        }
-
-        .loading::before {
-            content: "";
-            width: 16px;
-            height: 16px;
-            border: 2px solid var(--border-color);
-            border-top-color: var(--accent-blue);
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin-right: 10px;
-        }
-
-        @keyframes spin {
-            to { transform: rotate(360deg); }
-        }
-
-        .copy-notification {
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            background: var(--accent-green);
-            color: var(--bg-primary);
-            padding: 8px 16px;
-            border-radius: 5px;
-            font-size: 12px;
-            font-weight: 500;
-            opacity: 0;
-            transform: translateY(-20px);
-            transition: all 0.3s ease;
-            z-index: 1001;
-        }
-
-        .copy-notification.show {
-            opacity: 1;
-            transform: translateY(0);
-        }
-
-        /* Message Cards */
-        .message-card {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            margin-bottom: 12px;
-            overflow: hidden;
-            transition: border-color 0.2s ease;
-        }
-
-        .message-card:hover {
-            border-color: var(--accent-blue);
-        }
-
-        .message-header {
-            padding: 12px 16px;
-            background: var(--bg-tertiary);
-            border-bottom: 1px solid var(--border-color);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .message-id {
-            font-size: 12px;
-            color: var(--text-primary);
-            font-weight: 600;
-        }
-
-        .message-timestamp {
-            font-size: 11px;
-            color: var(--text-muted);
-        }
-
-        .message-body {
-            padding: 16px;
-            font-size: 12px;
-            line-height: 1.4;
-            background: var(--bg-primary);
-            color: var(--text-primary);
-            max-height: 200px;
-            overflow-y: auto;
-            cursor: pointer;
-            border-bottom: 1px solid var(--border-color);
-            transition: max-height 0.3s ease;
-        }
-
-        .message-body:hover {
-            background: var(--bg-card);
-        }
-
-        .message-actions {
-            padding: 12px 16px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            background: var(--bg-tertiary);
-        }
-
-        .badge {
-            padding: 4px 8px;
-            border-radius: 4px;
-            font-size: 10px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .badge-info {
-            background: var(--accent-blue);
-            color: var(--bg-primary);
-        }
-
-        @media (max-width: 768px) {
-            .main { padding: 12px; }
-            .metrics-grid { grid-template-columns: 1fr; }
-            .controls { flex-direction: column; align-items: stretch; }
-            .control-group { justify-content: center; }
-            .form-row { grid-template-columns: 1fr; }
-            .message-body { font-size: 11px; }
-        }
-    </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#edf1ed" id="themeColorMeta">
+  <title>Simple MQ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      /* Fresh architectural blueprint paper + ink palette */
+      --paper: #edf1ed; --paper-2: #f2f5f1; --sheet: #f8fbf7;
+      --card: #f4f8f3; --card-2: #edf2ed;
+      --line: #cfd8d1; --line-soft: #dde5df; --line-strong: #aebcb3; --edge: #2f3b36;
+      --ink: #141c19; --ink-2: #2a3631; --muted: #5c6c65; --muted-2: #7c8d85;
+
+      /* Semantic tints (colour = meaning) */
+      --teal: #b8e3d6; --teal-2: #8ad4be; --teal-tile: #ddf1ea; --teal-tile-line: #a7d4c6;
+      --cobalt: #cfe2f7; --cobalt-ink: #1b4d89;
+      --ochre: #f8e4b5; --ochre-ink: #724d0b;
+      --plum: #e2daf5; --plum-ink: #4b357d;
+      --vermilion: #f7d5cf; --vermilion-ink: #8f241c;
+      --accent: #1d6f5f;
+
+      /* Signature paper-blueprint tokens */
+      --pop-shadow: 1.5px 2.5px 0 var(--drop);
+      --card-shadow: inset 0 1px 0 #ffffffa6, 0 1px 0 #141c190f, 0 10px 22px -16px #141c1944;
+      --radius: 12px; --drop: var(--ink); --drop-2: var(--ink-2);
+      --font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --grid-line: #dde5df; --grid-line-strong: #cdd7d0;
+      color-scheme: light;
+    }
+    :root[data-theme="dark"] {
+      --paper: #171c1b; --paper-2: #1c2221; --sheet: #1f2624;
+      --card: #1d2422; --card-2: #1a201e;
+      --line: #2c3734; --line-soft: #232c29; --line-strong: #41514c; --edge: #b8c7c1;
+      --ink: #e5eee9; --ink-2: #c8d6cf; --muted: #8b9d95; --muted-2: #6d7f78;
+      --teal: #245448; --teal-2: #2f6e5e; --teal-tile: #1d3932; --teal-tile-line: #2d554b;
+      --cobalt: #223c59; --cobalt-ink: #a8d0f8;
+      --ochre: #52411d; --ochre-ink: #f7dfa0;
+      --plum: #3b2f59; --plum-ink: #d4c4f7;
+      --vermilion: #542824; --vermilion-ink: #f5bfb9;
+      --accent: #6cd4bb;
+      --drop: #060807; --drop-2: #0a0d0c;
+      --card-shadow: inset 0 1px 0 #e5eee90a, 0 1px 0 #0000001c, 0 10px 22px -16px #000000a1;
+      --grid-line: #212927; --grid-line-strong: #2b3633;
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
+    body {
+      background: var(--paper); color: var(--ink); font-family: var(--font);
+      -webkit-font-smoothing: antialiased; font-feature-settings: "calt" 0, "liga" 0;
+      font-size: 13px; line-height: 1.45;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; background: 0 0; border: 0; padding: 0; }
+    ul, ol { margin: 0; padding: 0; list-style: none; }
+    h1, h2, h3, p { margin: 0; }
+    a { color: inherit; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+    /* Shell */
+    .window {
+      background: radial-gradient(120% 80% at 50% 0%, #ffffff18, transparent 60%), var(--paper);
+      grid-template-rows: 54px minmax(0, 1fr);
+      width: 100vw; height: 100dvh;
+      display: grid; position: relative; overflow: hidden;
+    }
+    .window:after {
+      content: ""; pointer-events: none; opacity: .05; mix-blend-mode: multiply;
+      position: absolute; inset: 0; z-index: 1;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+    :root[data-theme="dark"] .window:after { opacity: .08; mix-blend-mode: screen; }
+
+    .i { display: block; flex: none; }
+    .folder { flex: none; margin-inline-end: 9px; }
+    .folder path { stroke: var(--ink); stroke-width: 1.25; stroke-linejoin: round; }
+    .folder .folder__lip { stroke-opacity: .45; }
+    .folder--teal path:first-child { fill: var(--teal); }
+    .folder--cobalt path:first-child { fill: var(--cobalt); }
+    .folder--vermilion path:first-child { fill: var(--vermilion); }
+
+    /* Topbar */
+    .topbar {
+      z-index: 20; border-bottom: 1px solid var(--line-strong);
+      box-shadow: 0 1px 0 #ffffff66, 0 8px 18px -16px #141c1955;
+      align-items: center; padding-inline: 24px 18px; display: flex; gap: 10px; position: relative;
+      background: var(--paper);
+    }
+    .menu-btn { display: none; }
+    .brand { color: var(--ink); align-items: center; gap: 10px; text-decoration: none; display: flex; flex: none; white-space: nowrap; }
+    .logo { color: var(--ink); filter: drop-shadow(1px 1.5px 0 #141c19cc); flex: none; }
+    :root[data-theme="dark"] .logo { filter: drop-shadow(1px 1.5px 0 #000000e6); }
+    .brand__name { letter-spacing: -.03em; font-size: 18px; font-weight: 800; }
+    .brand__name span { background: linear-gradient(transparent 56%, var(--teal-2) 56%); padding: 0 2px; }
+
+    .nav { gap: 10px; margin-inline-start: 18px; display: flex; }
+    .nav__item {
+      height: 34px; color: var(--ink-2); border: 1.5px solid transparent; border-radius: 8px;
+      align-items: center; gap: 8px; padding: 0 13px; font-size: 13px; font-weight: 600;
+      display: inline-flex; text-decoration: none; white-space: nowrap;
+      transition: background-color .15s, border-color .15s, box-shadow .15s;
+    }
+    .nav__item:hover { background: #141c190a; }
+    .nav__item.is-active {
+      color: var(--ink); background: var(--teal); border: 1.5px solid var(--ink);
+      box-shadow: inset 0 1px 0 #ffffff88, var(--pop-shadow); font-weight: 700;
+    }
+    .topbar__spacer { margin-inline-start: auto; }
+    .search {
+      border: 1.3px solid var(--line-strong); background: var(--sheet);
+      width: 240px; height: 34px; color: var(--muted); border-radius: 9px;
+      align-items: center; justify-content: space-between; gap: 8px; padding-inline: 11px 7px;
+      display: flex; cursor: pointer; font-size: 12.5px; flex: none;
+    }
+    .search:hover { border-color: var(--ink-2); color: var(--ink); }
+    .search__left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+    .search kbd {
+      color: var(--muted); border: 1px solid var(--line-strong); background: var(--paper-2);
+      border-radius: 5px; padding: 1px 6px; font-size: 10.5px; font-weight: 600;
+    }
+    .iconbtn {
+      width: 34px; height: 34px; border: 1.3px solid var(--line-strong); background: var(--sheet);
+      border-radius: 9px; display: inline-grid; place-items: center; color: var(--ink-2);
+      flex: none; transition: border-color .15s, color .15s, transform .1s;
+    }
+    .iconbtn:hover { border-color: var(--ink-2); color: var(--ink); }
+    .iconbtn:active { transform: translateY(1px); }
+
+    /* Body & Persistent Sidebar */
+    .body {
+      grid-template-columns: 276px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      min-height: 0; display: grid; position: relative; z-index: 2;
+    }
+    .sidebar {
+      flex-direction: column; min-height: 0; overflow: hidden;
+      padding: 18px 10px 14px 18px; display: flex;
+    }
+    .tree-root {
+      align-items: center; gap: 8px; font-size: 13px; font-weight: 800; display: flex;
+      padding-bottom: 10px; border-bottom: 1px solid var(--line); flex-shrink: 0;
+    }
+    .tree-root__meta { color: var(--muted); margin-inline-start: auto; font-size: 11px; font-weight: 600; }
+    .course {
+      scrollbar-width: thin; flex: 1; min-height: 0;
+      margin: 10px -4px 10px 0; padding-inline-end: 4px;
+      overflow-y: auto; overscroll-behavior: contain;
+    }
+    .mod { margin-bottom: 6px; }
+    .mod__head {
+      text-align: start; width: 100%; min-height: 34px; color: var(--ink);
+      align-items: center; padding: 3px 4px; font-size: 13px; font-weight: 700;
+      display: flex; border-radius: 6px;
+    }
+    .mod__head:hover { background: var(--card-2); }
+    .mod__chev {
+      display: inline-grid; place-items: center; width: 18px; height: 18px; margin-inline-end: 7px;
+      transition: transform .22s cubic-bezier(.2,.7,.2,1); color: var(--muted);
+    }
+    .mod.is-open .mod__chev { transform: rotate(90deg); }
+    .mod__count { color: var(--muted-2); margin-inline-start: auto; font-size: 11px; font-weight: 600; }
+    .mod__body { grid-template-rows: 0fr; transition: grid-template-rows .24s cubic-bezier(.2,.7,.2,1); display: grid; }
+    .mod.is-open .mod__body { grid-template-rows: 1fr; }
+    .mod__clip { min-height: 0; overflow: hidden; }
+
+    .docitem { min-height: 28px; padding-inline-start: 14px; font-size: 12px; display: flex; align-items: center; margin: 2px 0; }
+    .docitem > a {
+      width: 100%; color: var(--ink-2); border-radius: 7px; align-items: center;
+      justify-content: space-between; gap: 6px; padding: 4px 8px; text-decoration: none; display: flex;
+      border: 1.5px solid transparent; overflow: hidden;
+    }
+    .docitem > a:hover { background: var(--card-2); color: var(--ink); }
+    .docitem__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .docitem__cnt { font-size: 10.5px; color: var(--muted); font-weight: 700; flex-shrink: 0; }
+    .docitem.is-current > a {
+      font-weight: 700; color: var(--ink); background: var(--teal);
+      border: 1.5px solid var(--ink); box-shadow: var(--pop-shadow);
+    }
+    .docitem.is-current .docitem__cnt { color: var(--ink); }
+
+    .sidebar__foot {
+      flex-shrink: 0; padding-top: 10px; border-top: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .sidebar__meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+
+    .sidebar__nav { display: none; flex-direction: column; gap: 4px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+    .sidebar__nav .nav__item { width: 100%; height: 36px; padding: 0 10px; }
+
+    /* Reader Pane */
+    .reader-wrap { min-height: 0; display: flex; }
+    .reader {
+      flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin;
+      background: var(--sheet); border: 1px solid var(--line);
+      border-radius: 14px; box-shadow: var(--card-shadow);
+      margin: 12px 12px 14px 2px;
+    }
+    .doc { max-width: 920px; margin: 0 auto; padding: 28px 36px 56px; }
+
+    /* Primitives */
+    .btn-pop {
+      background: var(--teal); color: var(--ink); border: 1.5px solid var(--ink);
+      box-shadow: inset 0 1px 0 #ffffff88, var(--pop-shadow); border-radius: 8px;
+      font-weight: 700; display: inline-flex; align-items: center; gap: 7px;
+      height: 34px; padding: 0 14px; font-size: 12.5px; white-space: nowrap;
+      transition: transform .08s, box-shadow .08s, background-color .12s;
+    }
+    .btn-pop:hover:not(:disabled) { filter: brightness(0.98); }
+    .btn-pop:active:not(:disabled) { box-shadow: none; transform: translate(1px, 1.5px); }
+    .btn-ghost {
+      border: 1.3px solid var(--ink-2); background: var(--paper-2);
+      box-shadow: 0 1.5px 0 var(--drop-2); border-radius: 8px; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 34px; padding: 0 12px; font-size: 12.5px; white-space: nowrap; text-decoration: none;
+      transition: transform .08s, box-shadow .08s, background-color .12s;
+    }
+    .btn-ghost:hover:not(:disabled) { background: var(--sheet); }
+    .btn-ghost:active:not(:disabled) { box-shadow: none; transform: translate(1px, 1.5px); }
+    .btn-danger {
+      border: 1.3px solid var(--vermilion-ink); background: var(--vermilion); color: var(--vermilion-ink);
+      box-shadow: 0 1.5px 0 var(--vermilion-ink); border-radius: 8px; font-weight: 700;
+      display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; font-size: 12.5px; white-space: nowrap;
+      transition: transform .08s, box-shadow .08s, filter .12s;
+    }
+    .btn-danger:hover:not(:disabled) { filter: brightness(0.96); }
+    .btn-danger:active:not(:disabled) { box-shadow: none; transform: translate(1px, 1.5px); }
+    .btn-pop:disabled, .btn-ghost:disabled, .btn-danger:disabled { opacity: .45; cursor: default; }
+    .btn-ghost.is-copied { background: var(--teal); border-color: var(--ink); color: var(--ink); }
+    .btn-sm { height: 27px; padding: 0 9px; font-size: 11px; }
+    .btn-icon { width: 27px; height: 27px; padding: 0; justify-content: center; }
+    .row-actions { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+
+    /* Blueprint header band */
+    .doc-hero {
+      border: 1.3px solid var(--line-strong);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+      background-color: var(--card);
+      background-image:
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+      background-size: 20px 20px;
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    }
+    .doc__crumb { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+    .doc__crumb a { text-decoration: none; }
+    .doc__crumb a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+    .doc__title { font-size: 24px; font-weight: 800; letter-spacing: -.03em; line-height: 1.15; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .doc__sub { font-size: 11.5px; color: var(--muted); margin-top: 6px; word-break: break-all; }
+
+    /* HUD Chips */
+    .hud { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 20px; }
+    .chip {
+      border: 1.3px solid var(--line-strong); background: var(--card);
+      border-radius: 10px; flex-direction: column; gap: 3px;
+      padding: 10px 13px; display: flex; box-shadow: var(--pop-shadow);
+    }
+    .chip__label { letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-size: 10px; font-weight: 700; }
+    .chip__value { font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 800; letter-spacing: -.02em; }
+    .chip--teal { background: var(--teal-tile); border-color: var(--teal-tile-line); }
+    .chip--ochre { background: var(--ochre); border-color: var(--ochre-ink); color: var(--ochre-ink); }
+    .chip--plum { background: var(--plum); border-color: var(--plum-ink); color: var(--plum-ink); }
+
+    /* Pills / Tags */
+    .pill {
+      border-radius: 6px; padding: 2px 7px; font-size: 10.5px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: .04em; display: inline-flex; align-items: center; gap: 4px;
+      border: 1px solid transparent; white-space: nowrap;
+    }
+    .pill--std { background: var(--paper-2); border-color: var(--line-strong); color: var(--ink-2); }
+    .pill--fifo { background: var(--cobalt); color: var(--cobalt-ink); border-color: var(--cobalt-ink); }
+    .pill--ok { background: var(--teal-tile); color: var(--ink); border-color: var(--teal-tile-line); }
+    .pill--warn { background: var(--ochre); color: var(--ochre-ink); border-color: var(--ochre-ink); }
+    .pill--delay { background: var(--plum); color: var(--plum-ink); border-color: var(--plum-ink); }
+    .pill--dlq { background: var(--vermilion); color: var(--vermilion-ink); border-color: var(--vermilion-ink); text-decoration: none; }
+
+    /* Subtabs inside reader */
+    .subtabs { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--line); padding-bottom: 10px; flex-wrap: wrap; }
+    .subtab {
+      height: 30px; padding: 0 12px; border-radius: 7px; font-size: 12px; font-weight: 700;
+      border: 1.3px solid transparent; color: var(--muted);
+    }
+    .subtab:hover { color: var(--ink); border-color: var(--line-strong); }
+    .subtab.is-active { color: var(--ink); background: var(--teal); border-color: var(--ink); box-shadow: var(--pop-shadow); }
+
+    /* Table */
+    .tbl-wrap {
+      border: 1px solid var(--line); border-radius: 10px;
+      overflow-x: auto; -webkit-overflow-scrolling: touch;
+      background: var(--card);
+    }
+    table { width: 100%; border-collapse: collapse; }
+    th {
+      text-align: left; padding: 9px 12px; font-size: 10.5px; font-weight: 800;
+      text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+      background: var(--paper-2); border-bottom: 1px solid var(--line);
+      white-space: nowrap;
+    }
+    td { padding: 10px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; font-size: 12.5px; white-space: nowrap; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: var(--paper-2); }
+    .q-name-link { font-weight: 700; text-decoration: none; }
+    .q-name-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .preview { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+
+    /* Forms & Code */
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 5px; }
+    .field input, .field select, .field textarea {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1.3px solid var(--line-strong); background: var(--paper-2); color: var(--ink); font-size: 12.5px;
+    }
+    .field textarea { min-height: 130px; resize: vertical; }
+    .field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--ink); background: var(--sheet); }
+    .code-panel {
+      border: 1.3px solid var(--line-strong); border-radius: 10px;
+      overflow: hidden; background: var(--paper-2);
+    }
+    .code-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 8px 0; background: var(--card); border-bottom: 1.3px solid var(--line-strong);
+      overflow-x: auto;
+    }
+    .code-tabs { display: flex; align-items: flex-end; gap: 2px; }
+    .code-tab {
+      height: 31px; padding: 0 12px; font-size: 12px; font-weight: 700; color: var(--muted);
+      border: 1.3px solid transparent; border-bottom: 0; border-radius: 7px 7px 0 0;
+      margin-bottom: -1.3px; white-space: nowrap;
+    }
+    .code-tab:hover { color: var(--ink); }
+    .code-tab.is-active {
+      color: var(--ink); background: var(--paper-2);
+      border-color: var(--line-strong); border-bottom: 1.3px solid var(--paper-2);
+    }
+    .code-panel .codeblock { border: 0; border-radius: 0; padding: 14px 16px; margin: 0; }
+    .codeblock {
+      border: 1.3px solid var(--line-strong); background: var(--paper-2);
+      border-radius: 8px; padding: 14px 16px; overflow-x: auto;
+      font-size: 12.5px; line-height: 1.6; white-space: pre;
+    }
+    .tok-kw { color: var(--plum-ink); font-weight: 700; }
+    .tok-str { color: var(--accent); }
+    .tok-num { color: var(--ochre-ink); font-weight: 600; }
+    .tok-type { color: var(--cobalt-ink); font-weight: 600; }
+    .tok-fn { color: var(--vermilion-ink); }
+    .tok-cmt { color: var(--muted); font-style: italic; }
+    .tok-punc { color: var(--muted); }
+    .callout {
+      border: 1.3px solid var(--teal-tile-line); background: var(--teal-tile);
+      border-radius: 10px; padding: 12px 14px; margin-bottom: 16px;
+    }
+    .callout__title { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 4px; }
+
+    /* Command palette & Modal (.sx) */
+    .sx { z-index: 40; position: absolute; inset: 0; }
+    .sx[hidden] { display: none; }
+    .sx__backdrop { background: #141c1944; backdrop-filter: blur(2px); position: absolute; inset: 0; }
+    .sx__dialog {
+      border: 1.5px solid var(--ink); background: var(--sheet);
+      width: 620px; max-width: calc(100% - 28px); max-height: calc(100dvh - 110px);
+      box-shadow: 3px 4px 0 var(--drop); border-radius: 14px;
+      flex-direction: column; display: flex; position: absolute;
+      top: 64px; left: 50%; transform: translateX(-50%); overflow: hidden;
+    }
+    .sx__bar { border-bottom: 1.3px solid var(--line-strong); align-items: center; gap: 10px; height: 50px; padding-inline: 16px; display: flex; flex-shrink: 0; }
+    .sx__input { height: 100%; color: var(--ink); background: 0; border: 0; outline: 0; flex: 1; font-size: 14px; font-weight: 600; }
+    .sx__list { overflow-y: auto; padding: 8px; }
+    .sx__item {
+      cursor: pointer; border: 1.3px solid transparent; border-radius: 9px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 10px; font-size: 12.5px;
+    }
+    .sx__item.is-sel, .sx__item:hover { border-color: var(--ink); background: var(--teal-tile); box-shadow: var(--pop-shadow); }
+
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; z-index: 90;
+      background: var(--sheet); border: 1.5px solid var(--ink); box-shadow: var(--pop-shadow);
+      padding: 8px 14px; border-radius: 8px; font-size: 12px; font-weight: 700; display: none;
+    }
+    .toast.show { display: block; }
+
+    /* Mobile drawer & stack layout (matches interactive-sre stack breakpoints) */
+    .drawer-backdrop { display: none; }
+    @media (max-width: 820px) {
+      .topbar { padding-inline: 12px; gap: 6px; }
+      .menu-btn { display: inline-grid; }
+      .brand { gap: 8px; }
+      .logo { width: 22px; height: 22px; }
+      .brand__name { font-size: 15px; }
+      .nav { display: none; }
+      .search { width: 34px; padding: 0; justify-content: center; }
+      .search__hint, .search kbd { display: none; }
+      .sidebar__nav { display: flex; }
+      .body { grid-template-columns: minmax(0, 1fr); }
+      .sidebar {
+        position: fixed; top: 54px; bottom: 0; left: 0; width: min(290px, 86vw); z-index: 35;
+        background: var(--paper); border-right: 1px solid var(--line-strong);
+        box-shadow: 14px 0 34px -18px #141c1966;
+        transform: translateX(-105%); transition: transform .22s cubic-bezier(.2,.7,.2,1);
+      }
+      .sidebar.is-open { transform: translateX(0); }
+      .drawer-backdrop.is-open {
+        display: block; position: fixed; inset: 54px 0 0 0; z-index: 34;
+        background: #141c1944; border: 0;
+      }
+      .reader { margin: 8px 10px 10px; border-radius: 12px; }
+      .doc { padding: 16px 14px 40px; }
+      .doc__title { font-size: 22px; }
+      .hud { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+  </style>
 </head>
 <body>
-    <div class="header">
-        <div class="header-content">
-            <h1>SMQ Console</h1>
-            <button class="btn btn-secondary btn-sm" onclick="logout()" style="font-size: 11px; padding: 6px 12px;">
-                Logout
-            </button>
+  <div id="app-root">
+  <div class="window">
+    <header class="topbar">
+      <button class="iconbtn menu-btn" id="menuBtn" aria-label="Menu">
+        <svg class="i" viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
+      <a class="brand" href="/" data-route="overview">
+        <svg class="logo" viewBox="0 0 28 28" width="26" height="26" fill="none" aria-hidden="true">
+          <rect x="2.5" y="6.5" width="23" height="16" rx="3.5" fill="var(--card)" stroke="var(--ink)" stroke-width="1.6"/>
+          <path d="M2.5 11.5h23" stroke="var(--ink)" stroke-width="1.4"/>
+          <rect x="5.5" y="14.2" width="4.2" height="5.2" rx="1" fill="var(--teal)" stroke="var(--ink)" stroke-width="1.2"/>
+          <rect x="11.9" y="14.2" width="4.2" height="5.2" rx="1" fill="var(--teal-2)" stroke="var(--ink)" stroke-width="1.2"/>
+          <rect x="18.3" y="14.2" width="4.2" height="5.2" rx="1" fill="var(--cobalt)" stroke="var(--ink)" stroke-width="1.2"/>
+          <circle cx="6" cy="9" r="1" fill="var(--ink)"/><circle cx="9" cy="9" r="1" fill="var(--ink)" opacity=".5"/>
+        </svg>
+        <span class="brand__name">Simple <span>MQ</span></span>
+      </a>
+      <nav class="nav">
+        <a class="nav__item is-active" href="/" data-route="overview">
+          <svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="3.5" y="9" width="4.5" height="6" rx="1" stroke="currentColor" stroke-width="1.7"/><rect x="9.75" y="9" width="4.5" height="6" rx="1" stroke="currentColor" stroke-width="1.7"/><rect x="16" y="9" width="4.5" height="6" rx="1" stroke="currentColor" stroke-width="1.7"/></svg>
+          <span>Queues</span>
+        </a>
+        <a class="nav__item" href="#keys" data-route="keys">
+          <svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3.4" stroke="currentColor" stroke-width="1.7"/><path d="M10.4 10.4L19 19M15 15l2-2M17.5 17.5l1.5-1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span>Access Keys</span>
+        </a>
+        <a class="nav__item" href="#sdk" data-route="sdk">
+          <svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M7 10l3 2-3 2M12.5 14h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>SDK</span>
+        </a>
+      </nav>
+      <div class="topbar__spacer"></div>
+      <button class="search" id="openCmdBtn" aria-label="Search">
+        <span class="search__left">
+          <svg class="i" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.4" stroke="currentColor" stroke-width="1.6"/><path d="M11 11l3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span class="search__hint">Search…</span>
+        </span>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="iconbtn" id="refreshBtn" title="Refresh (r)" aria-label="Refresh">
+        <svg class="i" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M13 2.5V5h-2.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="iconbtn" id="themeToggle" title="Toggle theme" aria-label="Toggle theme"></button>
+      <button class="iconbtn" id="logoutBtn" title="Sign out" aria-label="Sign out">
+        <svg class="i" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11.5L14 8l-3.5-3.5M14 8H6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </header>
+
+    <div class="body">
+      <button class="drawer-backdrop" id="drawerBackdrop" aria-label="Close sidebar"></button>
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar__nav">
+          <a class="nav__item is-active" href="/" data-route="overview">
+            <svg class="i" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><rect x="3.5" y="9" width="4.5" height="6" rx="1" stroke="currentColor" stroke-width="1.7"/><rect x="9.75" y="9" width="4.5" height="6" rx="1" stroke="currentColor" stroke-width="1.7"/><rect x="16" y="9" width="4.5" height="6" rx="1" stroke="currentColor" stroke-width="1.7"/></svg>
+            <span>Queues</span>
+          </a>
+          <a class="nav__item" href="#keys" data-route="keys">
+            <svg class="i" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3.4" stroke="currentColor" stroke-width="1.7"/><path d="M10.4 10.4L19 19M15 15l2-2M17.5 17.5l1.5-1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <span>Access Keys</span>
+          </a>
+          <a class="nav__item" href="#sdk" data-route="sdk">
+            <svg class="i" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M7 10l3 2-3 2M12.5 14h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>SDK</span>
+          </a>
         </div>
+        <div class="tree-root">
+          <span>Queues</span>
+          <span class="tree-root__meta" id="treeTotal">0</span>
+        </div>
+        <div class="course" id="sidebarTree">
+          <!-- Collapsible Standard / FIFO / DLQ branches -->
+        </div>
+        <div class="sidebar__foot">
+          <div class="sidebar__meta">
+            <span id="metaAdapter">sqlite</span>
+            <span id="metaUptime">0s</span>
+          </div>
+        </div>
+      </aside>
+
+      <main class="reader-wrap">
+        <div class="reader" id="reader">
+          <article class="doc" id="pane"></article>
+        </div>
+      </main>
     </div>
 
-    <div class="main">
-        <div class="controls">
-            <div class="control-group">
-                <button class="btn" onclick="refreshData()">
-                    Refresh
-                </button>
-                <button class="btn btn-secondary" onclick="showCreateQueueModal()">
-                    Create Queue
-                </button>
-            </div>
-            <div class="control-group">
-                <label>
-                    <input type="checkbox" id="autoRefresh" onchange="toggleAutoRefresh()" style="margin-right: 6px;">
-                    Auto-refresh (5s)
-                </label>
-            </div>
+    <!-- Command Palette -->
+    <div class="sx" id="cmdPalette" hidden>
+      <div class="sx__backdrop" id="cmdBackdrop"></div>
+      <div class="sx__dialog">
+        <div class="sx__bar">
+          <svg class="i" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.4" stroke="currentColor" stroke-width="1.6"/><path d="M11 11l3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <input class="sx__input" id="cmdInput" placeholder="Search queues or actions…">
+          <button class="iconbtn" id="closeCmdBtn" title="Close" aria-label="Close" style="width:28px;height:28px">
+            <svg class="i" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
         </div>
-
-        <div class="metrics-grid">
-            <div class="metric-card">
-                <div class="metric-title">Total Queues</div>
-                <div class="metric-value" id="totalQueues">-</div>
-                <div class="metric-subtitle">Active message queues</div>
-            </div>
-        </div>
-
-        <div class="tabs">
-            <button class="tab active" onclick="switchTab('queues')">Queues</button>
-            <button class="tab" onclick="switchTab('messages')">Messages</button>
-            <button class="tab" onclick="switchTab('send')">Send Message</button>
-            <button class="tab" onclick="switchTab('auth')">Access Keys</button>
-        </div>
-
-        <div id="queues-tab" class="tab-content active">
-            <div class="section">
-                <div class="section-header">
-                    <div class="section-title">Message Queues</div>
-                    <div style="margin-left: auto;">
-                        <input type="text" id="queueSearch" class="form-input" placeholder="Search queues..." 
-                               style="width: 200px; padding: 6px 10px; font-size: 12px; margin: 0;" 
-                               onkeyup="filterQueues()" />
-                    </div>
-                </div>
-                <div class="section-content">
-                    <div class="queue-grid" id="queueList">
-                        <div class="loading">Loading queues...</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-
-
-        <div id="messages-tab" class="tab-content">
-            <div class="section">
-                <div class="section-header">
-                    <div class="section-title">Message Browser</div>
-                    <div class="control-group">
-                        <select id="messageQueueSelect" class="form-select" style="width: 180px;" onchange="loadMessagesForQueue()">
-                            <option value="">Select queue...</option>
-                        </select>
-                        <button class="btn btn-secondary btn-sm" onclick="pollMessages()">
-                            Poll Messages
-                        </button>
-                    </div>
-                </div>
-                <div class="section-content">
-                    <div id="messagesList">
-                        <div class="empty-state">
-                            <div class="empty-state-icon"></div>
-                            <h3>No messages loaded</h3>
-                            <p>Select a queue and poll messages to view them</p>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <div id="send-tab" class="tab-content">
-            <div class="section">
-                <div class="section-header">
-                    <div class="section-title">Send Message</div>
-                </div>
-                <div class="section-content">
-                    <form class="send-message-form" onsubmit="sendMessage(event)">
-                        <div class="form-group">
-                            <label class="form-label" for="sendQueueSelect">Target Queue</label>
-                            <select id="sendQueueSelect" class="form-select" required onchange="updateMessageForm()">
-                                <option value="">Select queue...</option>
-                            </select>
-                        </div>
-
-                        <div id="fifoMessageFields" style="display: none;">
-                            <div class="form-row">
-                                <div class="form-group">
-                                    <label class="form-label" for="messageGroupId">Message Group ID *</label>
-                                    <input id="messageGroupId" class="form-input" type="text" placeholder="group-1">
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label" for="messageDeduplicationId">Deduplication ID</label>
-                                    <input id="messageDeduplicationId" class="form-input" type="text" placeholder="Optional - auto-generated">
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="form-group">
-                            <label class="form-label" for="messageBody">Message Body (JSON)</label>
-                            <textarea id="messageBody" class="form-textarea"
-                                placeholder='{"message": "Hello World", "timestamp": "2024-01-01T00:00:00Z"}'
-                                required></textarea>
-                        </div>
-                        <button type="submit" class="btn">
-                            Send Message
-                        </button>
-                    </form>
-                </div>
-            </div>
-        </div>
-
-        <div id="auth-tab" class="tab-content">
-            <div class="section">
-                <div class="section-header">
-                    <div class="section-title">Access Keys</div>
-                    <button class="btn" onclick="createAccessKey()">
-                        Create Access Key
-                    </button>
-                </div>
-                <div class="section-content">
-                    <div id="accessKeysList">
-                        <div class="loading">Loading access keys...</div>
-                    </div>
-                </div>
-            </div>
-        </div>
+        <div class="sx__list" id="cmdList"></div>
+      </div>
     </div>
 
     <!-- Create Queue Modal -->
-    <div id="createQueueModal" class="modal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h2 class="modal-title">Create New Queue</h2>
-                <button class="modal-close" onclick="hideCreateQueueModal()">&times;</button>
-            </div>
-            <form onsubmit="createQueue(event)">
-                <div class="form-group">
-                    <label class="form-label" for="queueName">Queue Name</label>
-                    <input id="queueName" class="form-input" type="text" required
-                           placeholder="my-queue or my-queue.fifo">
-                </div>
-
-                <div class="form-checkbox">
-                    <input type="checkbox" id="isFifoQueue" onchange="toggleFifoOptions()">
-                    <label for="isFifoQueue">FIFO Queue (First-In-First-Out)</label>
-                </div>
-
-                <div id="fifoOptions" style="display: none;">
-                    <div class="form-checkbox">
-                        <input type="checkbox" id="contentBasedDeduplication">
-                        <label for="contentBasedDeduplication">Content-Based Deduplication</label>
-                    </div>
-                </div>
-
-                <div class="form-checkbox">
-                    <input type="checkbox" id="enableDLQ" onchange="toggleDLQOptions()">
-                    <label for="enableDLQ">Enable Dead Letter Queue</label>
-                </div>
-
-                <div id="dlqOptions" style="display: none;">
-                    <div class="form-group">
-                        <label class="form-label" for="maxReceiveCount">Max Receive Count</label>
-                        <input id="maxReceiveCount" class="form-input" type="number" value="3" min="1" max="1000">
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">
-                            Messages will be moved to DLQ after this many failed delivery attempts
-                        </div>
-                    </div>
-                </div>
-
-                <div class="form-row">
-                    <div class="form-group">
-                        <label class="form-label" for="visibilityTimeout">Visibility Timeout (seconds)</label>
-                        <input id="visibilityTimeout" class="form-input" type="number" value="30" min="0" max="43200">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" for="messageRetention">Message Retention (seconds)</label>
-                        <input id="messageRetention" class="form-input" type="number" value="1209600" min="60" max="1209600">
-                    </div>
-                </div>
-
-                <div style="display: flex; gap: 12px; margin-top: 20px;">
-                    <button type="submit" class="btn">Create Queue</button>
-                    <button type="button" class="btn btn-secondary" onclick="hideCreateQueueModal()">Cancel</button>
-                </div>
-            </form>
+    <div class="sx" id="createModal" hidden>
+      <div class="sx__backdrop" id="createBackdrop"></div>
+      <div class="sx__dialog">
+        <div class="sx__bar">
+          <strong style="font-size:14px">New queue</strong>
         </div>
-    </div>
-
-    <!-- Access Key Created Modal -->
-    <div id="accessKeyModal" class="modal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h2 class="modal-title">🎉 Access Key Created Successfully</h2>
-                <button class="modal-close" onclick="hideAccessKeyModal()">&times;</button>
+        <div class="sx__list" style="padding:16px">
+          <div class="grid-2">
+            <div class="field">
+              <label for="cqName">Queue name</label>
+              <input id="cqName" placeholder="orders-events">
             </div>
-            <div style="padding: 20px 0;">
-                <div class="form-group">
-                    <label class="form-label">Access Key ID</label>
-                    <div style="display: flex; gap: 8px; align-items: center;">
-                        <input id="newAccessKeyId" class="form-input" type="text" readonly style="font-family: monospace; font-size: 12px;">
-                        <button class="btn btn-sm btn-secondary" onclick="copyToClipboard(document.getElementById('newAccessKeyId').value, 'Access Key ID copied!')">Copy</button>
-                    </div>
-                </div>
-
-                <div class="form-group">
-                    <label class="form-label" style="color: var(--accent-red);">Secret Access Key</label>
-                    <div style="display: flex; gap: 8px; align-items: center;">
-                        <input id="newSecretKey" class="form-input" type="text" readonly style="font-family: monospace; font-size: 12px;">
-                        <button class="btn btn-sm btn-secondary" onclick="copyToClipboard(document.getElementById('newSecretKey').value, 'Secret key copied!')">Copy</button>
-                    </div>
-                    <p style="font-size: 11px; color: var(--accent-red); margin-top: 8px;">
-                        ⚠️ <strong>Important:</strong> Save this secret key now - it will not be shown again!
-                    </p>
-                </div>
+            <div class="field">
+              <label for="cqType">Type</label>
+              <select id="cqType">
+                <option value="standard">Standard</option>
+                <option value="fifo">FIFO (.fifo)</option>
+              </select>
             </div>
-
-            <div style="display: flex; gap: 12px; margin-top: 20px;">
-                <button class="btn" onclick="copyBothKeys()">Copy Both Keys</button>
-                <button class="btn btn-secondary" onclick="hideAccessKeyModal()">I've Saved the Keys</button>
-            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label for="cqVis">Visibility timeout (s)</label><input id="cqVis" type="number" value="30"></div>
+            <div class="field"><label for="cqDelay">Delivery delay (s)</label><input id="cqDelay" type="number" value="0"></div>
+            <div class="field"><label for="cqRet">Retention (s)</label><input id="cqRet" type="number" value="1209600"></div>
+            <div class="field"><label for="cqWait">Long poll wait (s)</label><input id="cqWait" type="number" value="0"></div>
+          </div>
+          <div class="field" id="cqFifoRow" style="display:none">
+            <label style="display:flex;align-items:center;gap:8px;text-transform:none;font-size:12px;color:var(--ink)">
+              <input type="checkbox" id="cqCbd" style="width:auto"> Content-based deduplication
+            </label>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label for="cqDlq">Dead-letter queue (optional)</label><input id="cqDlq" placeholder="orders-events-dlq"></div>
+            <div class="field"><label for="cqMaxRc">Max receives</label><input id="cqMaxRc" type="number" value="3"></div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+            <button class="btn-ghost" id="cancelCreateBtn">Cancel</button>
+            <button class="btn-pop" id="submitCreateBtn">Create queue →</button>
+          </div>
         </div>
+      </div>
     </div>
 
-    <!-- Copy Notification -->
-    <div id="copyNotification" class="copy-notification">
-        URL copied to clipboard!
+    <!-- Message Inspector Modal -->
+    <div class="sx" id="inspectModal" hidden>
+      <div class="sx__backdrop" id="inspectBackdrop"></div>
+      <div class="sx__dialog">
+        <div class="sx__bar">
+          <strong style="font-size:14px">Message</strong>
+          <div style="margin-left:auto">
+            <button class="iconbtn" id="closeInspectBtn" aria-label="Close" style="width:28px;height:28px">
+              <svg class="i" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="sx__list" id="inspectContent" style="padding:16px"></div>
+      </div>
     </div>
 
-    <script>
-        let autoRefreshInterval;
-        let currentQueues = [];
+    <!-- Confirm Modal -->
+    <div class="sx" id="confirmModal" hidden>
+      <div class="sx__backdrop" id="confirmBackdrop"></div>
+      <div class="sx__dialog" style="width:400px;top:50%;transform:translate(-50%,-50%)">
+        <div class="sx__bar">
+          <strong id="confirmTitle" style="font-size:14px"></strong>
+        </div>
+        <div style="padding:16px">
+          <p id="confirmBody" style="color:var(--ink-2);font-size:12.5px;line-height:1.55;margin-bottom:18px"></p>
+          <div style="display:flex;justify-content:flex-end;gap:8px">
+            <button class="btn-ghost" id="cancelConfirmBtn">Cancel</button>
+            <button class="btn-danger" id="okConfirmBtn">Confirm</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
-        // URL utility functions
-        function getTabFromURL() {
-            const urlParams = new URLSearchParams(window.location.search);
-            const tab = urlParams.get('tab');
-            const validTabs = ['queues', 'messages', 'send', 'auth'];
-            return validTabs.includes(tab) ? tab : 'queues';
+  <div class="toast" id="toast"></div>
+  </div><!--/app-root-->
+
+  <script>
+    (function () {
+    const ICONS = {
+      sun: `<svg class="i" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.5"/><g stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></g></svg>`,
+      moon: `<svg class="i" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M10.5 2.5A5.5 5.5 0 1 0 13 10.5 4.3 4.3 0 0 1 10.5 2.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
+      chev: `<svg class="i" viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+      copy: `<svg class="i" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+      check: `<svg class="i" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+      trash: `<svg class="i" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4 4.5l.7 8.2a1.3 1.3 0 0 0 1.3 1.3h4a1.3 1.3 0 0 0 1.3-1.3l.7-8.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+      folder: (tone) => `<svg class="folder folder--${tone}" viewBox="0 0 20 16" width="20" height="16" fill="none" aria-hidden="true"><path d="M1.5 4.2A1.7 1.7 0 0 1 3.2 2.5h3.4c.5 0 .95.2 1.3.6l.9 1h7A1.7 1.7 0 0 1 17.5 5.8v6.5A1.7 1.7 0 0 1 15.8 14H3.2A1.7 1.7 0 0 1 1.5 12.3z"/><path class="folder__lip" d="M1.5 7.2h16"/></svg>`,
+    };
+
+    // Theme
+    function applyTheme(t) {
+      if (t === 'dark') document.documentElement.dataset.theme = 'dark';
+      else delete document.documentElement.dataset.theme;
+      document.getElementById('themeColorMeta').content = t === 'dark' ? '#171c1b' : '#edf1ed';
+      document.getElementById('themeToggle').innerHTML = t === 'dark' ? ICONS.sun : ICONS.moon;
+    }
+    applyTheme(localStorage.getItem('smq_theme') || 'light');
+    document.getElementById('themeToggle').onclick = () => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      localStorage.setItem('smq_theme', next);
+      applyTheme(next);
+    };
+
+    // State (persisted across HMR hot-swaps)
+    const S = window.__SMQ_STATE__ || (window.__SMQ_STATE__ = {
+      statusData: { queues: [], baseUrl: window.location.origin },
+      accessKeys: [],
+      newSecret: null,
+      route: { kind: 'overview', queue: null, subtab: 'messages' },
+      queueMeta: null,
+      queueMessages: [],
+      polledMessages: [],
+      openGroups: { std: true, fifo: true, dlq: true },
+    });
+    let statusData = S.statusData;
+    let accessKeys = S.accessKeys;
+    let newSecret = S.newSecret;
+    let route = S.route;
+    let queueMeta = S.queueMeta;
+    let queueMessages = S.queueMessages;
+    let polledMessages = S.polledMessages;
+    let openGroups = S.openGroups;
+    let lastSidebarKey = '';
+    let lastPaneKey = '';
+    function syncState() {
+      S.statusData = statusData; S.accessKeys = accessKeys; S.newSecret = newSecret;
+      S.route = route; S.queueMeta = queueMeta; S.queueMessages = queueMessages;
+      S.polledMessages = polledMessages; S.openGroups = openGroups;
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function pretty(s) {
+      try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; }
+    }
+    function toast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg; t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2200);
+    }
+    async function copyText(s, btn) {
+      let ok = false;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(s);
+          ok = true;
         }
-
-        function updateURL(tabName) {
-            const url = new URL(window.location);
-            url.searchParams.set('tab', tabName);
-            window.history.pushState({tab: tabName}, '', url);
-        }
-
-        // Tab management
-        function switchTab(tabName) {
-            document.querySelectorAll('.tab').forEach(tab => tab.classList.remove('active'));
-            event.target.classList.add('active');
-
-            document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
-            document.getElementById(tabName + '-tab').classList.add('active');
-
-            // Update URL with current tab
-            updateURL(tabName);
-        }
-
-        // Queue management
-        async function loadQueues() {
-            try {
-                const response = await fetch('/api/queues');
-                const data = await response.json();
-                currentQueues = data.queues || [];
-
-                // Update metrics
-                document.getElementById('totalQueues').textContent = currentQueues.length;
-
-                updateQueueSelects();
-                displayQueues(currentQueues);
-
-            } catch (error) {
-                console.error('Failed to load queues:', error);
-                document.getElementById('queueList').innerHTML = `
-                    <div class="empty-state" style="color: var(--accent-red);">
-                        <div class="empty-state-icon"></div>
-                        <h3>Failed to load queues</h3>
-                        <p>Unable to connect to the SQS service</p>
-                    </div>
-                `;
-            }
-        }
-
-        function displayQueues(queuesToDisplay = currentQueues) {
-            const queueList = document.getElementById('queueList');
-            if (queuesToDisplay.length > 0) {
-                queueList.innerHTML = queuesToDisplay.map(queue => {
-                    const isFifo = queue.name.endsWith('.fifo');
-                    const isDLQ = queue.name.toLowerCase().includes('dlq') || queue.name.toLowerCase().includes('deadletter');
-                    let badgeClass = 'badge-standard';
-                    let badgeText = 'Standard';
-                    
-                    if (isDLQ) {
-                        badgeClass = 'badge-dlq';
-                        badgeText = 'DLQ';
-                    } else if (isFifo) {
-                        badgeClass = 'badge-fifo';
-                        badgeText = 'FIFO';
-                    }
-                    
-                    return `
-                        <div class="queue-card">
-                            <div class="queue-header">
-                                <div class="queue-name clickable" onclick="window.location.href='/queue/${queue.name}'">
-                                     ${queue.name}
-                                     <span class="queue-type-badge ${badgeClass}">
-                                         ${badgeText}
-                                     </span>
-                                 </div>
-                                <div class="queue-actions">
-                                    <button class="btn btn-primary btn-sm" onclick="window.location.href='/queue/${queue.name}'">
-                                        View Details
-                                    </button>
-                                    <button class="btn btn-secondary btn-sm" onclick="pollQueueMessages('${queue.name}')">
-                                        Poll
-                                    </button>
-                                    <button class="btn btn-danger btn-sm" onclick="deleteQueue('${queue.name}')">
-                                        Delete
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="queue-url" onclick="copyToClipboard('${queue.url}')">
-                                ${queue.url}
-                            </div>
-                        </div>
-                    `;
-                }).join('');
-            } else {
-                queueList.innerHTML = `
-                        <div class="empty-state">
-                            <div class="empty-state-icon"></div>
-                            <h3>No queues found</h3>
-                            <p>Create your first queue to get started</p>
-                        </div>
-                `;
-            }
-        }
-
-        function fuzzyMatch(text, pattern) {
-            const textLower = text.toLowerCase();
-            const patternLower = pattern.toLowerCase();
-            
-            if (patternLower === '') return true;
-            if (textLower.includes(patternLower)) return true;
-            
-            let textIndex = 0;
-            let patternIndex = 0;
-            
-            while (textIndex < textLower.length && patternIndex < patternLower.length) {
-                if (textLower[textIndex] === patternLower[patternIndex]) {
-                    patternIndex++;
-                }
-                textIndex++;
-            }
-            
-            return patternIndex === patternLower.length;
-        }
-
-        function filterQueues() {
-            const searchTerm = document.getElementById('queueSearch').value;
-            
-            if (searchTerm === '') {
-                displayQueues(currentQueues);
-            } else {
-                const filteredQueues = currentQueues.filter(queue => 
-                    fuzzyMatch(queue.name, searchTerm)
-                );
-                displayQueues(filteredQueues);
-            }
-        }
-
-        function updateQueueSelects() {
-            const messageSelect = document.getElementById('messageQueueSelect');
-            const sendSelect = document.getElementById('sendQueueSelect');
-
-            const options = '<option value="">Select queue...</option>' +
-                currentQueues.map(queue => `<option value="${queue.name}">${queue.name}</option>`).join('');
-
-            messageSelect.innerHTML = options;
-            sendSelect.innerHTML = options;
-        }
-
-        function updateMessageForm() {
-            const queueName = document.getElementById('sendQueueSelect').value;
-            const fifoFields = document.getElementById('fifoMessageFields');
-            const messageGroupId = document.getElementById('messageGroupId');
-
-            if (queueName.endsWith('.fifo')) {
-                fifoFields.style.display = 'block';
-                messageGroupId.required = true;
-            } else {
-                fifoFields.style.display = 'none';
-                messageGroupId.required = false;
-            }
-        }
-
-        // Copy to clipboard functionality
-        async function copyToClipboard(text) {
-            try {
-                await navigator.clipboard.writeText(text);
-                showCopyNotification();
-            } catch (err) {
-                // Fallback for older browsers
-                const textArea = document.createElement('textarea');
-                textArea.value = text;
-                document.body.appendChild(textArea);
-                textArea.select();
-                document.execCommand('copy');
-                document.body.removeChild(textArea);
-                showCopyNotification();
-            }
-        }
-
-        function showCopyNotification() {
-            const notification = document.getElementById('copyNotification');
-            notification.classList.add('show');
-            setTimeout(() => {
-                notification.classList.remove('show');
-            }, 2000);
-        }
-
-        // Create Queue Modal
-        function showCreateQueueModal() {
-            document.getElementById('createQueueModal').classList.add('active');
-        }
-
-        function hideCreateQueueModal() {
-            document.getElementById('createQueueModal').classList.remove('active');
-            document.getElementById('queueName').value = '';
-            document.getElementById('isFifoQueue').checked = false;
-            document.getElementById('contentBasedDeduplication').checked = false;
-            document.getElementById('enableDLQ').checked = false;
-            document.getElementById('maxReceiveCount').value = '3';
-            document.getElementById('visibilityTimeout').value = '30';
-            document.getElementById('messageRetention').value = '1209600';
-            toggleFifoOptions();
-            toggleDLQOptions();
-        }
-
-        function toggleDLQOptions() {
-            const enableDLQ = document.getElementById('enableDLQ').checked;
-            const dlqOptions = document.getElementById('dlqOptions');
-            dlqOptions.style.display = enableDLQ ? 'block' : 'none';
-        }
-
-        function toggleFifoOptions() {
-            const isFifo = document.getElementById('isFifoQueue').checked;
-            const fifoOptions = document.getElementById('fifoOptions');
-            const queueNameInput = document.getElementById('queueName');
-
-            fifoOptions.style.display = isFifo ? 'block' : 'none';
-
-            // Auto-append .fifo suffix
-            if (isFifo && !queueNameInput.value.endsWith('.fifo')) {
-                queueNameInput.value = queueNameInput.value.replace(/\.fifo$/, '') + '.fifo';
-            } else if (!isFifo) {
-                queueNameInput.value = queueNameInput.value.replace(/\.fifo$/, '');
-            }
-        }
-
-        async function createQueue(event) {
-            event.preventDefault();
-
-            const queueName = document.getElementById('queueName').value.trim();
-            const isFifo = document.getElementById('isFifoQueue').checked;
-            const contentBasedDeduplication = document.getElementById('contentBasedDeduplication').checked;
-            const visibilityTimeout = document.getElementById('visibilityTimeout').value;
-            const messageRetention = document.getElementById('messageRetention').value;
-            const enableDLQ = document.getElementById('enableDLQ').checked;
-            const maxReceiveCount = document.getElementById('maxReceiveCount').value;
-
-            // Validate FIFO queue name
-            if (isFifo && !queueName.endsWith('.fifo')) {
-                alert('FIFO queue names must end with .fifo');
-                return;
-            }
-
-            if (!isFifo && queueName.endsWith('.fifo')) {
-                alert('Standard queue names cannot end with .fifo');
-                return;
-            }
-
-            try {
-                // First create DLQ if enabled
-                let dlqName = null;
-                if (enableDLQ) {
-                    dlqName = queueName + (isFifo ? '-dlq.fifo' : '-dlq');
-                    
-                    const dlqAttributes = {
-                        VisibilityTimeoutSeconds: visibilityTimeout,
-                        MessageRetentionPeriod: messageRetention
-                    };
-
-                    if (isFifo) {
-                        dlqAttributes.FifoQueue = 'true';
-                        if (contentBasedDeduplication) {
-                            dlqAttributes.ContentBasedDeduplication = 'true';
-                        }
-                    }
-
-                    const dlqResponse = await fetch('/api/queues', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            queueName: dlqName,
-                            attributes: dlqAttributes
-                        })
-                    });
-
-                    const dlqData = await dlqResponse.json();
-                    if (!dlqData.success) {
-                        alert('Failed to create DLQ: ' + (dlqData.error || 'Unknown error'));
-                        return;
-                    }
-                }
-
-                // Create main queue
-                const attributes = {
-                    VisibilityTimeoutSeconds: visibilityTimeout,
-                    MessageRetentionPeriod: messageRetention
-                };
-
-                if (enableDLQ && dlqName) {
-                    attributes.MaxReceiveCount = maxReceiveCount;
-                    attributes.DeadLetterQueueName = dlqName;
-                }
-
-                if (isFifo) {
-                    attributes.FifoQueue = 'true';
-                    if (contentBasedDeduplication) {
-                        attributes.ContentBasedDeduplication = 'true';
-                    }
-                }
-
-                const response = await fetch('/api/queues', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        queueName: queueName,
-                        attributes: attributes
-                    })
-                });
-
-                const data = await response.json();
-                if (data.success) {
-                    hideCreateQueueModal();
-                    refreshData();
-                } else {
-                    alert('Failed to create queue: ' + (data.error || 'Unknown error'));
-                }
-
-            } catch (error) {
-                console.error('Failed to create queue:', error);
-                alert('Failed to create queue');
-            }
-        }
-
-        async function deleteQueue(queueName) {
-            if (!confirm(`Are you sure you want to delete queue "${queueName}"?`)) {
-                return;
-            }
-
-            try {
-                const response = await fetch(`/api/queues/${queueName}`, {
-                    method: 'DELETE'
-                });
-
-                if (response.ok) {
-                    refreshData();
-                } else {
-                    alert('Failed to delete queue');
-                }
-
-            } catch (error) {
-                console.error('Failed to delete queue:', error);
-                alert('Failed to delete queue');
-            }
-        }
-
-        // Message management
-        async function sendMessage(event) {
-            event.preventDefault();
-
-            const queueName = document.getElementById('sendQueueSelect').value;
-            const messageBody = document.getElementById('messageBody').value;
-            const messageGroupId = document.getElementById('messageGroupId').value;
-            const messageDeduplicationId = document.getElementById('messageDeduplicationId').value;
-
-            try {
-                const payload = {
-                    queueName: queueName,
-                    messageBody: messageBody
-                };
-
-                if (queueName.endsWith('.fifo')) {
-                    if (!messageGroupId) {
-                        alert('Message Group ID is required for FIFO queues');
-                        return;
-                    }
-                    payload.messageGroupId = messageGroupId;
-                    if (messageDeduplicationId) {
-                        payload.messageDeduplicationId = messageDeduplicationId;
-                    }
-                }
-
-                const response = await fetch('/api/messages/send', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-
-                const data = await response.json();
-                if (data.success) {
-                    document.getElementById('messageBody').value = '';
-                    document.getElementById('messageGroupId').value = '';
-                    document.getElementById('messageDeduplicationId').value = '';
-                    refreshData();
-                    showCopyNotification = () => {
-                        const notification = document.getElementById('copyNotification');
-                        notification.textContent = 'Message sent successfully!';
-                        notification.classList.add('show');
-                        setTimeout(() => {
-                            notification.classList.remove('show');
-                            notification.textContent = 'URL copied to clipboard!';
-                        }, 2000);
-                    };
-                    showCopyNotification();
-                } else {
-                    alert('Failed to send message: ' + (data.error || 'Unknown error'));
-                }
-
-            } catch (error) {
-                console.error('Failed to send message:', error);
-                alert('Failed to send message');
-            }
-        }
-
-        async function pollMessages() {
-            const queueName = document.getElementById('messageQueueSelect').value;
-            if (!queueName) return;
-
-            try {
-                const response = await fetch('/api/messages/poll', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        queueName: queueName,
-                        maxMessages: 10,
-                        waitTimeSeconds: 0
-                    })
-                });
-
-                const data = await response.json();
-                displayMessages(data.messages || []);
-
-            } catch (error) {
-                console.error('Failed to poll messages:', error);
-            }
-        }
-
-        function displayMessages(messages) {
-            const messagesList = document.getElementById('messagesList');
-
-            if (messages.length > 0) {
-                messagesList.innerHTML = messages.map(msg => `
-                    <div class="message-card">
-                        <div class="message-header">
-                            <div class="message-id">${msg.id}</div>
-                            <div class="message-timestamp">${new Date(parseInt(msg.attributes.SentTimestamp)).toLocaleString()}</div>
-                        </div>
-                        <div class="message-body" onclick="toggleMessageExpansion(this)">${formatJSON(msg.body)}</div>
-                        <div class="message-actions">
-                            <span class="badge badge-info">Count: ${msg.attributes.ApproximateReceiveCount}</span>
-                            <button class="btn btn-danger btn-sm" onclick="deleteMessage('${msg.receiptHandle}')">
-                                Delete
-                            </button>
-                        </div>
-                    </div>
-                `).join('');
-            } else {
-                messagesList.innerHTML = `
-                    <div class="empty-state">
-                        <div class="empty-state-icon"></div>
-                        <h3>No messages found</h3>
-                        <p>This queue is currently empty</p>
-                    </div>
-                `;
-            }
-        }
-
-        function formatJSON(text) {
-            try {
-                const obj = JSON.parse(text);
-                let formatted = JSON.stringify(obj, null, 2);
-
-                // Add basic syntax highlighting
-                formatted = formatted
-                    .replace(/("[\w\d_\-\.]+":)/g, '<span style="color: #4fb3d9;">$1</span>')  // Keys
-                    .replace(/: ([\d]+)/g, ': <span style="color: #ce9178;">$1</span>')        // Numbers
-                    .replace(/: (true|false|null)/g, ': <span style="color: #569cd6;">$1</span>') // Booleans/null
-                    .replace(/: (".*?")/g, ': <span style="color: #ce9178;">$1</span>');       // String values
-
-                return `<pre style="margin: 0; color: #cccccc;">${formatted}</pre>`;
-            } catch {
-                return `<pre style="margin: 0; color: #cccccc;">${text}</pre>`;
-            }
-        }
-
-        function toggleMessageExpansion(element) {
-            if (element.style.maxHeight === 'none') {
-                element.style.maxHeight = '200px';
-            } else {
-                element.style.maxHeight = 'none';
-            }
-        }
-
-        async function deleteMessage(receiptHandle) {
-            const queueName = document.getElementById('messageQueueSelect').value;
-
-            try {
-                const response = await fetch('/api/messages/delete', {
-                    method: 'DELETE',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        queueName: queueName,
-                        receiptHandle: receiptHandle
-                    })
-                });
-
-                const data = await response.json();
-                if (data.success) {
-                    pollMessages();
-                }
-
-            } catch (error) {
-                console.error('Failed to delete message:', error);
-            }
-        }
-
-        function pollQueueMessages(queueName) {
-            switchTab('messages');
-            document.getElementById('messageQueueSelect').value = queueName;
-            pollMessages();
-        }
-
-        // Status updates
-        async function fetchStatus() {
-            try {
-                const response = await fetch('/api/status');
-                const data = await response.json();
-
-                document.getElementById('totalMessages').textContent = data.totalMessages || 0;
-                document.getElementById('messagesInFlight').textContent = data.messagesInFlight || 0;
-
-            } catch (error) {
-                console.error('Failed to fetch status:', error);
-            }
-        }
-
-        function refreshData() {
-            loadQueues();
-        }
-
-        function toggleAutoRefresh() {
-            const checkbox = document.getElementById('autoRefresh');
-            if (checkbox.checked) {
-                autoRefreshInterval = setInterval(refreshData, 5000);
-            } else {
-                clearInterval(autoRefreshInterval);
-            }
-        }
-
-        // Access Key management
-
-        async function loadAccessKeys() {
-            try {
-                const response = await fetch('/api/auth/access-keys');
-                const data = await response.json();
-                displayAccessKeys(data.accessKeys || []);
-            } catch (error) {
-                console.error('Failed to load access keys:', error);
-                document.getElementById('accessKeysList').innerHTML = `
-                    <div class="empty-state" style="color: var(--accent-red);">
-                        <div class="empty-state-icon">⚠️</div>
-                        <h3>Failed to load access keys</h3>
-                        <p>Unable to connect to the authentication service</p>
-                    </div>
-                `;
-            }
-        }
-
-        function displayAccessKeys(keys) {
-            const accessKeysList = document.getElementById('accessKeysList');
-
-            if (keys.length > 0) {
-                accessKeysList.innerHTML = keys.map(key => `
-                    <div class="queue-card access-key-item" style="border-left: 4px solid ${key.active ? 'var(--accent-green)' : 'var(--accent-red)'};">
-                        <div class="queue-header">
-                            <div style="display: flex; flex-direction: column; gap: 4px;">
-                                <div class="queue-name" style="font-size: 14px;">
-                                    ${key.accessKeyId}
-                                    <span class="queue-type-badge ${key.active ? 'badge-standard' : 'badge-fifo'}"
-                                          style="background: ${key.active ? 'rgba(0, 255, 136, 0.2)' : 'rgba(255, 51, 102, 0.2)'};
-                                                 color: ${key.active ? 'var(--accent-green)' : 'var(--accent-red)'};">
-                                        ${key.active ? 'Active' : 'Inactive'}
-                                    </span>
-                                </div>
-                                <div style="font-size: 11px; color: var(--text-muted);">
-                                    Created: ${new Date(key.createdAt).toLocaleString()}
-                                </div>
-                            </div>
-                            <div class="queue-actions">
-                                ${key.active ?
-                                    `<button class="btn btn-secondary btn-sm" onclick="deactivateAccessKey('${key.accessKeyId}')">Deactivate</button>` :
-                                    `<button class="btn btn-danger btn-sm" onclick="deleteAccessKey('${key.accessKeyId}')">Delete</button>`
-                                }
-                            </div>
-                        </div>
-                    </div>
-                `).join('');
-            } else {
-                accessKeysList.innerHTML = `
-                    <div class="empty-state">
-                        <div class="empty-state-icon"></div>
-                        <h3>No access keys found</h3>
-                        <p>Create your first access key to get started</p>
-                    </div>
-                `;
-            }
-        }
-
-        async function createAccessKey() {
-            const name = prompt('Enter a name for this access key:');
-            if (!name) return;
-
-            try {
-                const response = await fetch('/api/auth/access-keys', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        name: name,
-                        description: 'Created from dashboard'
-                    })
-                });
-
-                const data = await response.json();
-                if (data.accessKeyId) {
-                    // Show the modal with the new access key details
-                    document.getElementById('newAccessKeyId').value = data.accessKeyId;
-                    document.getElementById('newSecretKey').value = data.secretAccessKey;
-                    showAccessKeyModal();
-
-                    // Refresh the list
-                    loadAccessKeys();
-                } else {
-                    alert('Failed to create access key: ' + (data.error || 'Unknown error'));
-                }
-            } catch (error) {
-                console.error('Failed to create access key:', error);
-                alert('Failed to create access key');
-            }
-        }
-
-        async function deactivateAccessKey(keyId) {
-            if (!confirm('Are you sure you want to deactivate this access key? It will stop working immediately.')) {
-                return;
-            }
-
-            try {
-                const response = await fetch('/api/auth/access-keys/deactivate', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ accessKeyId: keyId })
-                });
-
-                const data = await response.json();
-                if (data.success) {
-                    loadAccessKeys();
-                } else {
-                    alert('Failed to deactivate access key: ' + (data.error || 'Unknown error'));
-                }
-            } catch (error) {
-                console.error('Failed to deactivate access key:', error);
-                alert('Failed to deactivate access key');
-            }
-        }
-
-        async function deleteAccessKey(keyId) {
-            if (!confirm('Are you sure you want to delete this access key? This action cannot be undone.')) {
-                return;
-            }
-
-            try {
-                const response = await fetch(`/api/auth/access-keys/${keyId}`, {
-                    method: 'DELETE'
-                });
-
-                if (response.ok) {
-                    loadAccessKeys();
-                } else {
-                    alert('Failed to delete access key');
-                }
-            } catch (error) {
-                console.error('Failed to delete access key:', error);
-                alert('Failed to delete access key');
-            }
-        }
-
-        // Access Key Modal functions
-        function showAccessKeyModal() {
-            document.getElementById('accessKeyModal').classList.add('active');
-        }
-
-        function hideAccessKeyModal() {
-            document.getElementById('accessKeyModal').classList.remove('active');
-            // Clear the fields for security
-            document.getElementById('newAccessKeyId').value = '';
-            document.getElementById('newSecretKey').value = '';
-        }
-
-        function copyBothKeys() {
-            const accessKeyId = document.getElementById('newAccessKeyId').value;
-            const secretKey = document.getElementById('newSecretKey').value;
-            const bothKeys = `Access Key ID: ${accessKeyId}\nSecret Access Key: ${secretKey}`;
-
-            copyToClipboard(bothKeys, 'Both keys copied to clipboard!');
-        }
-
-        // Enhanced copy function that can show custom messages
-        function copyToClipboard(text, message = 'Copied to clipboard!') {
-            navigator.clipboard.writeText(text).then(() => {
-                const notification = document.getElementById('copyNotification');
-                notification.textContent = message;
-                notification.classList.add('show');
-                setTimeout(() => {
-                    notification.classList.remove('show');
-                }, 3000);
-            }).catch(err => {
-                console.warn('Failed to copy to clipboard:', err);
-                // Fallback: show the text in an alert if clipboard fails
-                alert(`Copy this text:\n${text}`);
-            });
-        }
-
-        // Logout function
-        function logout() {
-            if (confirm('Are you sure you want to logout?')) {
-                fetch('/logout', { method: 'POST' })
-                    .then(() => {
-                        window.location.href = '/login';
-                    })
-                    .catch(err => {
-                        console.error('Logout failed:', err);
-                        window.location.href = '/login';
-                    });
-            }
-        }
-
-        // Initialize tab from URL on page load
-        function initializeTab() {
-            const currentTab = getTabFromURL();
-
-            // Find and activate the correct tab
-            const tabButton = document.querySelector(`[onclick="switchTab('${currentTab}')"]`);
-            if (tabButton) {
-                // Remove active class from all tabs
-                document.querySelectorAll('.tab').forEach(tab => tab.classList.remove('active'));
-                tabButton.classList.add('active');
-
-                // Show correct tab content
-                document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
-                document.getElementById(currentTab + '-tab').classList.add('active');
-            }
-        }
-
-        // Handle browser back/forward navigation
-        window.addEventListener('popstate', function(event) {
-            if (event.state && event.state.tab) {
-                const tabName = event.state.tab;
-
-                // Update tab without adding to history (since we're handling history event)
-                document.querySelectorAll('.tab').forEach(tab => tab.classList.remove('active'));
-                const tabButton = document.querySelector(`[onclick="switchTab('${tabName}')"]`);
-                if (tabButton) {
-                    tabButton.classList.add('active');
-                }
-
-                document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
-                document.getElementById(tabName + '-tab').classList.add('active');
-            }
+      } catch {}
+      if (!ok) {
+        const ta = document.createElement('textarea');
+        ta.value = s;
+        ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try { ok = document.execCommand('copy'); } catch {}
+        document.body.removeChild(ta);
+      }
+      if (btn) {
+        const prev = btn.innerHTML;
+        btn.innerHTML = ICONS.check;
+        btn.classList.add('is-copied');
+        clearTimeout(btn._ct);
+        btn._ct = setTimeout(() => { btn.innerHTML = prev; btn.classList.remove('is-copied'); }, 1400);
+      }
+      if (!ok) toast('Copy failed');
+    }
+    function fmtUptime(s) {
+      if (s < 60) return `${s}s`;
+      if (s < 3600) return `${Math.floor(s/60)}m`;
+      return `${Math.floor(s/3600)}h ${Math.floor((s%3600)/60)}m`;
+    }
+
+    function closeMobileDrawer() {
+      document.getElementById('sidebar').classList.remove('is-open');
+      document.getElementById('drawerBackdrop').classList.remove('is-open');
+    }
+    document.getElementById('menuBtn').onclick = () => {
+      document.getElementById('sidebar').classList.toggle('is-open');
+      document.getElementById('drawerBackdrop').classList.toggle('is-open');
+    };
+    document.getElementById('drawerBackdrop').onclick = closeMobileDrawer;
+
+    function parseInitialRoute() {
+      const p = window.location.pathname;
+      if (p.startsWith('/queue/')) {
+        route = { kind: 'queue', queue: decodeURIComponent(p.slice(7)), subtab: 'messages' };
+      } else if (window.location.hash === '#keys') {
+        route = { kind: 'keys', queue: null, subtab: 'messages' };
+      } else if (window.location.hash === '#sdk') {
+        route = { kind: 'sdk', queue: null, subtab: 'messages' };
+      } else {
+        route = { kind: 'overview', queue: null, subtab: 'messages' };
+      }
+    }
+
+    async function navigate(nextRoute, pushUrl = true) {
+      route = nextRoute;
+      closeMobileDrawer();
+      if (pushUrl) {
+        if (route.kind === 'queue') history.pushState({}, '', `/queue/${encodeURIComponent(route.queue)}`);
+        else if (route.kind === 'keys') history.pushState({}, '', '/#keys');
+        else if (route.kind === 'sdk') history.pushState({}, '', '/#sdk');
+        else history.pushState({}, '', '/');
+      }
+      updateTopNav();
+      highlightSidebar();
+      if (route.kind === 'queue') await loadQueueDetail(route.queue);
+      else if (route.kind === 'keys') await loadKeys();
+      lastPaneKey = '';
+      renderPane();
+    }
+
+    function updateTopNav() {
+      document.querySelectorAll('.nav__item').forEach(el => {
+        const active = (route.kind === 'overview' || route.kind === 'queue') ? el.dataset.route === 'overview' : el.dataset.route === route.kind;
+        el.classList.toggle('is-active', active);
+      });
+    }
+
+    function computePaneKey() {
+      if (route.kind === 'overview') {
+        return JSON.stringify({
+          k: 'overview',
+          t: statusData.totalQueues, a: statusData.availableMessages,
+          f: statusData.messagesInFlight, d: statusData.messagesDelayed,
+          q: (statusData.queues || []).map(q => [q.name, q.fifoQueue, q.availableMessages, q.inFlightMessages, q.delayedMessages, q.deadLetterQueueName])
         });
+      }
+      if (route.kind === 'queue') {
+        return JSON.stringify({ k: 'queue', q: route.queue, s: route.subtab, m: queueMeta, msgs: queueMessages, p: polledMessages });
+      }
+      if (route.kind === 'keys') {
+        return JSON.stringify({ k: 'keys', keys: accessKeys, ns: newSecret });
+      }
+      return JSON.stringify({ k: 'sdk', base: statusData.baseUrl, first: statusData.queues?.[0]?.name || '' });
+    }
 
-        // Initialize when page loads
-        document.addEventListener('DOMContentLoaded', function() {
-            initializeTab();
-            refreshData(); // Load initial data
-            loadAccessKeys();
-        });
+    async function loadStatus(isAuto = false) {
+      const res = await fetch('/api/status');
+      if (res.status === 401) { window.location.href = '/login'; return; }
+      statusData = await res.json();
+      document.getElementById('treeTotal').textContent = `${statusData.totalQueues ?? 0}`;
+      document.getElementById('metaAdapter').textContent = statusData.storageAdapter || 'sqlite';
+      document.getElementById('metaUptime').textContent = `up ${fmtUptime(statusData.uptimeSeconds || 0)}`;
+      renderSidebar();
+      if (route.kind === 'queue') await loadQueueDetail(route.queue);
+      if (isAuto) {
+        const active = document.activeElement;
+        const pane = document.getElementById('pane');
+        if (active && pane.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return;
+        if (route.kind === 'queue' && (route.subtab === 'playground' || route.subtab === 'config')) return;
+      }
+      const nextKey = computePaneKey();
+      if (isAuto && nextKey === lastPaneKey) return;
+      lastPaneKey = nextKey;
+      renderPane();
+    }
 
-        // Close modal when clicking outside
-        document.getElementById('createQueueModal').addEventListener('click', function(e) {
-            if (e.target === this) {
-                hideCreateQueueModal();
-            }
-        });
+    async function loadQueueDetail(name) {
+      const [aRes, mRes] = await Promise.all([
+        fetch(`/api/queues/${encodeURIComponent(name)}/attributes`),
+        fetch(`/api/queues/${encodeURIComponent(name)}/messages`)
+      ]);
+      if (aRes.ok) queueMeta = await aRes.json();
+      else queueMeta = null;
+      if (mRes.ok) queueMessages = (await mRes.json()).messages || [];
+      else queueMessages = [];
+    }
 
-        document.getElementById('accessKeyModal').addEventListener('click', function(e) {
-            if (e.target === this) {
-                hideAccessKeyModal();
-            }
-        });
-    </script>
+    async function loadKeys() {
+      const res = await fetch('/api/auth/access-keys');
+      if (res.ok) accessKeys = (await res.json()).accessKeys || [];
+    }
+
+    function renderSidebar() {
+      const queues = statusData.queues || [];
+      const sideKey = JSON.stringify(queues.map(q => [q.name, q.fifoQueue, q.deadLetterQueueName, q.totalMessages]));
+      if (sideKey === lastSidebarKey) { highlightSidebar(); return; }
+      lastSidebarKey = sideKey;
+      const dlqNames = new Set(queues.map(q => q.deadLetterQueueName).filter(Boolean));
+      const dlqs = queues.filter(q => dlqNames.has(q.name));
+      const fifos = queues.filter(q => q.fifoQueue && !dlqNames.has(q.name));
+      const stds = queues.filter(q => !q.fifoQueue && !dlqNames.has(q.name));
+
+      const groups = [
+        { id: 'std', label: 'Standard', tone: 'teal', items: stds },
+        { id: 'fifo', label: 'FIFO', tone: 'cobalt', items: fifos },
+        { id: 'dlq', label: 'Dead-Letter', tone: 'vermilion', items: dlqs }
+      ].filter(g => g.items.length > 0);
+
+      const tree = document.getElementById('sidebarTree');
+      const scrollTop = tree.scrollTop;
+      tree.innerHTML = groups.length ? groups.map(g => `
+        <div class="mod ${openGroups[g.id] ? 'is-open' : ''}" data-group="${g.id}">
+          <button class="mod__head" data-toggle="${g.id}">
+            <span class="mod__chev">${ICONS.chev}</span>
+            ${ICONS.folder(g.tone)}
+            <span>${g.label}</span>
+            <span class="mod__count">${g.items.length}</span>
+          </button>
+          <div class="mod__body"><div class="mod__clip">
+            ${g.items.map(q => `
+              <div class="docitem ${route.kind === 'queue' && route.queue === q.name ? 'is-current' : ''}" data-q="${esc(q.name)}">
+                <a href="/queue/${encodeURIComponent(q.name)}" data-open-queue="${esc(q.name)}">
+                  <span class="docitem__name">${esc(q.name)}</span>
+                  <span class="docitem__cnt">${q.totalMessages}</span>
+                </a>
+              </div>
+            `).join('')}
+          </div></div>
+        </div>
+      `).join('') : '<div style="padding:8px 4px;font-size:12px;color:var(--muted)">No queues</div>';
+      tree.scrollTop = scrollTop;
+
+      tree.querySelectorAll('[data-toggle]').forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.dataset.toggle;
+          openGroups[id] = !openGroups[id];
+          btn.closest('.mod').classList.toggle('is-open', openGroups[id]);
+        };
+      });
+      tree.querySelectorAll('[data-open-queue]').forEach(a => {
+        a.onclick = (e) => {
+          e.preventDefault();
+          navigate({ kind: 'queue', queue: a.dataset.openQueue, subtab: 'messages' });
+        };
+      });
+    }
+
+    function highlightSidebar() {
+      document.querySelectorAll('.docitem').forEach(el => {
+        el.classList.toggle('is-current', route.kind === 'queue' && el.dataset.q === route.queue);
+      });
+    }
+
+    function renderPane() {
+      const pane = document.getElementById('pane');
+      const reader = document.getElementById('reader');
+      const prevTop = reader.scrollTop;
+      const prevLefts = Array.from(pane.querySelectorAll('.tbl-wrap')).map(el => el.scrollLeft);
+      if (route.kind === 'overview') renderOverview(pane);
+      else if (route.kind === 'queue') renderQueueView(pane);
+      else if (route.kind === 'keys') renderKeysView(pane);
+      else if (route.kind === 'sdk') renderSdkView(pane);
+      pane.querySelectorAll('.tbl-wrap').forEach((el, i) => { if (prevLefts[i]) el.scrollLeft = prevLefts[i]; });
+      reader.scrollTop = prevTop;
+    }
+
+    function renderOverview(pane) {
+      const queues = statusData.queues || [];
+      pane.innerHTML = `
+        <div class="doc-hero" style="align-items:center">
+          <h1 class="doc__title">Queues</h1>
+          <button class="btn-pop" onclick="openCreateModal()">+ New queue</button>
+        </div>
+
+        <div class="hud">
+          <div class="chip"><span class="chip__label">Queues</span><span class="chip__value">${statusData.totalQueues ?? 0}</span></div>
+          <div class="chip chip--teal"><span class="chip__label">Available</span><span class="chip__value">${statusData.availableMessages ?? 0}</span></div>
+          <div class="chip chip--ochre"><span class="chip__label">In-Flight</span><span class="chip__value">${statusData.messagesInFlight ?? 0}</span></div>
+          <div class="chip chip--plum"><span class="chip__label">Delayed</span><span class="chip__value">${statusData.messagesDelayed ?? 0}</span></div>
+        </div>
+
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Queue</th>
+                <th class="num">Avail</th>
+                <th class="num">In-Flight</th>
+                <th class="num">Delayed</th>
+                <th>DLQ</th>
+                <th style="text-align:right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${queues.length ? queues.map(q => `
+                <tr>
+                  <td>
+                    <a class="q-name-link" href="/queue/${encodeURIComponent(q.name)}" onclick="event.preventDefault();navigate({kind:'queue',queue:'${esc(q.name)}',subtab:'messages'})">${esc(q.name)}</a>
+                    ${q.fifoQueue ? ' <span class="pill pill--fifo">FIFO</span>' : ''}
+                  </td>
+                  <td class="num"><strong>${q.availableMessages}</strong></td>
+                  <td class="num">${q.inFlightMessages}</td>
+                  <td class="num">${q.delayedMessages}</td>
+                  <td>${q.deadLetterQueueName ? `<a class="pill pill--dlq" href="/queue/${encodeURIComponent(q.deadLetterQueueName)}" onclick="event.preventDefault();navigate({kind:'queue',queue:'${esc(q.deadLetterQueueName)}',subtab:'messages'})">${esc(q.deadLetterQueueName)}</a>` : '<span style="color:var(--muted-2)">—</span>'}</td>
+                  <td style="text-align:right">
+                    <div class="row-actions">
+                      <button class="btn-ghost btn-icon" title="Copy queue URL" aria-label="Copy queue URL" onclick="copyText('${esc(q.url)}',this)">${ICONS.copy}</button>
+                      <button class="btn-ghost btn-sm" onclick="purgeQueue('${esc(q.name)}',this)">Purge</button>
+                      <button class="btn-danger btn-icon" title="Delete queue" aria-label="Delete queue" onclick="deleteQueue('${esc(q.name)}',this)">${ICONS.trash}</button>
+                    </div>
+                  </td>
+                </tr>
+              `).join('') : '<tr><td colspan="6" style="padding:32px;text-align:center;color:var(--muted)">No queues yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderQueueView(pane) {
+      if (!queueMeta) {
+        pane.innerHTML = `<div class="doc-hero" style="align-items:center"><h1 class="doc__title">Queue not found</h1><button class="btn-ghost" onclick="navigate({kind:'overview',queue:null,subtab:'messages'})">← Queues</button></div>`;
+        return;
+      }
+      const q = queueMeta;
+      pane.innerHTML = `
+        <div class="doc-hero">
+          <div>
+            <div class="doc__crumb"><a href="/" onclick="event.preventDefault();navigate({kind:'overview',queue:null,subtab:'messages'})">← Queues</a></div>
+            <h1 class="doc__title">
+              ${esc(q.name)}
+              ${q.fifoQueue ? '<span class="pill pill--fifo">FIFO</span>' : ''}
+              ${q.sourceQueueName ? `<span class="pill pill--dlq">DLQ ← ${esc(q.sourceQueueName)}</span>` : ''}
+            </h1>
+            <div class="doc__sub" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span>${esc(q.url)}</span>
+              <button class="btn-ghost btn-icon" title="Copy queue URL" aria-label="Copy queue URL" onclick="copyText('${esc(q.url)}',this)" style="width:24px;height:24px">${ICONS.copy}</button>
+            </div>
+          </div>
+          <div class="row-actions">
+            <button class="btn-ghost btn-sm" onclick="purgeQueue('${esc(q.name)}',this)">Purge</button>
+            <button class="btn-danger btn-icon" title="Delete queue" aria-label="Delete queue" onclick="deleteQueue('${esc(q.name)}',this)">${ICONS.trash}</button>
+          </div>
+        </div>
+
+        <div class="hud">
+          <div class="chip chip--teal"><span class="chip__label">Available</span><span class="chip__value">${q.availableMessages}</span></div>
+          <div class="chip chip--ochre"><span class="chip__label">In-Flight</span><span class="chip__value">${q.inFlightMessages}</span></div>
+          <div class="chip chip--plum"><span class="chip__label">Delayed</span><span class="chip__value">${q.delayedMessages}</span></div>
+          <div class="chip"><span class="chip__label">Visibility</span><span class="chip__value">${q.visibilityTimeout}s</span></div>
+        </div>
+
+        <div class="subtabs">
+          <button class="subtab ${route.subtab==='messages'?'is-active':''}" onclick="setSubtab('messages')">Messages (${queueMessages.length})</button>
+          <button class="subtab ${route.subtab==='playground'?'is-active':''}" onclick="setSubtab('playground')">Send &amp; Poll</button>
+          <button class="subtab ${route.subtab==='config'?'is-active':''}" onclick="setSubtab('config')">Config</button>
+        </div>
+
+        <div id="subtabBody"></div>
+      `;
+
+      const body = document.getElementById('subtabBody');
+      if (route.subtab === 'messages') {
+        body.innerHTML = `
+          <div class="tbl-wrap">
+            <table>
+              <thead>
+                <tr><th>State</th><th>ID</th><th>Body</th><th>Rx</th><th style="text-align:right">Actions</th></tr>
+              </thead>
+              <tbody>
+                ${queueMessages.length ? queueMessages.map((m, idx) => {
+                  const pill = m.status === 'in_flight' ? '<span class="pill pill--warn">In-Flight</span>'
+                    : m.status === 'delayed' ? '<span class="pill pill--delay">Delayed</span>'
+                    : '<span class="pill pill--ok">Avail</span>';
+                  return `
+                    <tr>
+                      <td>${pill}</td>
+                      <td style="color:var(--muted)">${esc(m.id.slice(0, 8))}</td>
+                      <td><div class="preview">${esc(m.body)}</div></td>
+                      <td>${m.receiveCount}</td>
+                      <td style="text-align:right">
+                        <div class="row-actions">
+                          <button class="btn-ghost btn-sm" onclick="inspectMsg(${idx})">View</button>
+                          ${q.sourceQueueName ? `<button class="btn-pop btn-sm" onclick="redriveOne('${esc(m.id)}')">Redrive</button>` : ''}
+                          <button class="btn-danger btn-icon" title="Delete message" aria-label="Delete message" onclick="deleteMsg('${esc(m.receiptHandle)}')">${ICONS.trash}</button>
+                        </div>
+                      </td>
+                    </tr>`;
+                }).join('') : '<tr><td colspan="5" style="padding:28px;text-align:center;color:var(--muted)">Queue is empty.</td></tr>'}
+              </tbody>
+            </table>
+          </div>`;
+      } else if (route.subtab === 'playground') {
+        body.innerHTML = `
+          <div class="grid-2">
+            <div style="border:1.3px solid var(--line-strong);border-radius:10px;padding:16px;background:var(--card)">
+              <div style="font-weight:800;margin-bottom:12px">Send message</div>
+              <div class="field"><label for="sb">Body</label><textarea id="sb" placeholder='{"event":"order.created"}'></textarea></div>
+              <div class="grid-2">
+                <div class="field"><label for="sd">Delay (s)</label><input id="sd" type="number" placeholder="${q.delaySeconds}"></div>
+                ${q.fifoQueue ? '<div class="field"><label for="sg">Group ID</label><input id="sg" placeholder="group-1"></div>' : ''}
+              </div>
+              ${q.fifoQueue ? '<div class="field"><label for="sdd">Dedup ID</label><input id="sdd" placeholder="Optional"></div>' : ''}
+              <button class="btn-pop" onclick="sendMsg()">Send →</button>
+            </div>
+            <div style="border:1.3px solid var(--line-strong);border-radius:10px;padding:16px;background:var(--card)">
+              <div style="font-weight:800;margin-bottom:12px">Poll messages</div>
+              <div class="grid-2">
+                <div class="field"><label for="pm">Max (1-10)</label><input id="pm" type="number" value="10" min="1" max="10"></div>
+                <div class="field"><label for="pw">Wait (0-20s)</label><input id="pw" type="number" value="0" min="0" max="20"></div>
+              </div>
+              <button class="btn-pop" onclick="pollMsgs()" style="margin-bottom:12px">Poll →</button>
+              <div id="polledOut">
+                ${polledMessages.map(m => `
+                  <div style="border:1px solid var(--line-strong);border-radius:8px;padding:10px;margin-bottom:8px;background:var(--sheet)">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                      <span style="font-size:11px;color:var(--muted)">${esc(m.id.slice(0,12))}</span>
+                      <button class="btn-danger btn-icon" title="Delete message" aria-label="Delete message" onclick="deleteMsg('${esc(m.receiptHandle)}')">${ICONS.trash}</button>
+                    </div>
+                    <pre class="codeblock" style="margin:0">${esc(pretty(m.body))}</pre>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>`;
+      } else {
+        body.innerHTML = `
+          <div style="border:1.3px solid var(--line-strong);border-radius:10px;padding:18px;background:var(--card);max-width:560px">
+            <div class="grid-2">
+              <div class="field"><label for="ev">Visibility timeout (s)</label><input id="ev" type="number" value="${q.visibilityTimeout}"></div>
+              <div class="field"><label for="ed">Delivery delay (s)</label><input id="ed" type="number" value="${q.delaySeconds}"></div>
+              <div class="field"><label for="er">Retention (s)</label><input id="er" type="number" value="${q.messageRetentionPeriod}"></div>
+              <div class="field"><label for="ew">Long poll wait (s)</label><input id="ew" type="number" value="${q.receiveMessageWaitTimeSeconds}"></div>
+            </div>
+            <button class="btn-pop" onclick="saveConfig()">Save changes →</button>
+          </div>`;
+      }
+    }
+
+    function renderKeysView(pane) {
+      pane.innerHTML = `
+        <div class="doc-hero" style="align-items:center">
+          <h1 class="doc__title">Access Keys</h1>
+        </div>
+        ${newSecret ? `
+          <div class="callout">
+            <div class="callout__title">Copy secret now — it won't be shown again</div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+              <span><strong>${esc(newSecret.accessKeyId)}</strong> / <strong>${esc(newSecret.secretAccessKey)}</strong></span>
+              <button class="btn-ghost btn-icon" title="Copy credentials" aria-label="Copy credentials" onclick="copyText('AWS_ACCESS_KEY_ID=${esc(newSecret.accessKeyId)}\\nAWS_SECRET_ACCESS_KEY=${esc(newSecret.secretAccessKey)}',this)">${ICONS.copy}</button>
+            </div>
+          </div>` : ''}
+        <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
+          <input id="kn" placeholder="Key name" style="flex:1;min-width:180px;height:34px;padding:0 10px;border:1.3px solid var(--line-strong);border-radius:8px;background:var(--paper-2)">
+          <input id="kd" placeholder="Description" style="flex:1;min-width:180px;height:34px;padding:0 10px;border:1.3px solid var(--line-strong);border-radius:8px;background:var(--paper-2)">
+          <button class="btn-pop" onclick="createKey()">+ Create key</button>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>Key ID</th><th>Name</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>
+              ${accessKeys.length ? accessKeys.map(k => `
+                <tr>
+                  <td><strong>${esc(k.accessKeyId)}</strong></td>
+                  <td>${esc(k.name)}</td>
+                  <td>${k.active ? '<span class="pill pill--ok">Active</span>' : '<span class="pill pill--std">Inactive</span>'}</td>
+                  <td style="text-align:right">
+                    <div class="row-actions">
+                      ${k.active ? `<button class="btn-ghost btn-sm" onclick="deactivateKey('${esc(k.accessKeyId)}')">Disable</button>` : ''}
+                      <button class="btn-danger btn-icon" title="Delete access key" aria-label="Delete access key" onclick="deleteKey('${esc(k.accessKeyId)}')">${ICONS.trash}</button>
+                    </div>
+                  </td>
+                </tr>`).join('') : '<tr><td colspan="4" style="padding:28px;text-align:center;color:var(--muted)">No access keys.</td></tr>'}
+            </tbody>
+          </table>
+        </div>`;
+    }
+
+    function highlightCode(src, lang) {
+      const rx = lang === 'sh'
+        ? /(#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\b(?:aws|curl|export)\b|--?[a-zA-Z0-9-]+|\\(?=\n))/g
+        : /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|\b(?:import|from|const|let|var|new|await|async|return|export|default|true|false|null|True|False|None|def|package|func|ctx|if|err|nil)\b|\b[A-Z][A-Za-z0-9_]*\b|\b\d+(?:\.\d+)?\b|(?<=\.)[a-z_][A-Za-z0-9_]*(?=\s*\()|[{}()[\],;:=])/g;
+      let out = '', last = 0, m;
+      while ((m = rx.exec(src)) !== null) {
+        if (m.index > last) out += esc(src.slice(last, m.index));
+        const tok = m[0];
+        let cls = '';
+        if (tok.startsWith('//') || tok.startsWith('#')) cls = 'tok-cmt';
+        else if (tok[0] === '"' || tok[0] === "'" || tok[0] === '`') cls = 'tok-str';
+        else if (lang === 'sh' && tok.startsWith('-')) cls = 'tok-type';
+        else if (lang === 'sh' && /^(?:aws|curl|export)$/.test(tok)) cls = 'tok-kw';
+        else if (/^\d/.test(tok)) cls = 'tok-num';
+        else if (/^(?:import|from|const|let|var|new|await|async|return|export|default|true|false|null|True|False|None|def|package|func|if|nil)$/.test(tok)) cls = 'tok-kw';
+        else if (/^[A-Z]/.test(tok)) cls = 'tok-type';
+        else if (/^[a-z_]/.test(tok)) cls = 'tok-fn';
+        else cls = 'tok-punc';
+        out += `<span class="${cls}">${esc(tok)}</span>`;
+        last = rx.lastIndex;
+      }
+      if (last < src.length) out += esc(src.slice(last));
+      return out;
+    }
+
+    function renderSdkView(pane) {
+      const base = statusData.baseUrl || window.location.origin;
+      const sample = (statusData.queues && statusData.queues[0]) ? statusData.queues[0].name : 'orders-events';
+      const tab = route.sdkTab || 'node';
+      const snippets = {
+        node: {
+          label: 'Node / TS',
+          lang: 'js',
+          code: `import { SQSClient, SendMessageCommand, ReceiveMessageCommand } from "@aws-sdk/client-sqs";
+
+const sqs = new SQSClient({
+  region: "us-east-1",
+  endpoint: "${base}",
+  credentials: { accessKeyId: "YOUR_KEY_ID", secretAccessKey: "YOUR_SECRET" }
+});
+
+await sqs.send(new SendMessageCommand({
+  QueueUrl: "${base}/${sample}",
+  MessageBody: JSON.stringify({ event: "order.created", id: 42 })
+}));`,
+        },
+        python: {
+          label: 'Python',
+          lang: 'py',
+          code: `import json, boto3
+
+sqs = boto3.client(
+  "sqs",
+  region_name="us-east-1",
+  endpoint_url="${base}",
+  aws_access_key_id="YOUR_KEY_ID",
+  aws_secret_access_key="YOUR_SECRET",
+)
+
+sqs.send_message(
+  QueueUrl="${base}/${sample}",
+  MessageBody=json.dumps({"event": "order.created", "id": 42}),
+)`,
+        },
+        go: {
+          label: 'Go',
+          lang: 'go',
+          code: `cfg, _ := config.LoadDefaultConfig(ctx,
+  config.WithRegion("us-east-1"),
+  config.WithCredentialsProvider(
+    credentials.NewStaticCredentialsProvider("YOUR_KEY_ID", "YOUR_SECRET", ""),
+  ),
+)
+sqsClient := sqs.NewFromConfig(cfg, func(o *sqs.Options) {
+  o.BaseEndpoint = aws.String("${base}")
+})
+
+_, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
+  QueueUrl:    aws.String("${base}/${sample}"),
+  MessageBody: aws.String(\`{"event":"order.created","id":42}\`),
+})`,
+        },
+        curl: {
+          label: 'curl',
+          lang: 'sh',
+          code: `curl -X POST "${base}/" \\
+  -H "Content-Type: application/x-amz-json-1.0" \\
+  -H "X-Amz-Target: AmazonSQS.SendMessage" \\
+  -d '{"QueueUrl":"${base}/${sample}","MessageBody":"{\\"event\\":\\"order.created\\",\\"id\\":42}"}'`,
+        },
+      };
+      const activeTab = snippets[tab] ? tab : 'node';
+      const cur = snippets[activeTab];
+      pane.innerHTML = `
+        <div class="doc-hero" style="align-items:center">
+          <h1 class="doc__title">SDK</h1>
+        </div>
+        <div class="code-panel">
+          <div class="code-bar">
+            <div class="code-tabs" role="tablist">
+              ${Object.entries(snippets).map(([k, s]) => `<button class="code-tab ${k === activeTab ? 'is-active' : ''}" role="tab" aria-selected="${k === activeTab}" onclick="setSdkTab('${k}')">${s.label}</button>`).join('')}
+            </div>
+            <button class="btn-ghost btn-icon" title="Copy snippet" aria-label="Copy snippet" onclick="copyText(document.getElementById('sdkCode').textContent,this)" style="margin-bottom:6px;flex:none">${ICONS.copy}</button>
+          </div>
+          <pre class="codeblock" id="sdkCode">${highlightCode(cur.code, cur.lang)}</pre>
+        </div>`;
+    }
+
+    function setSdkTab(t) { route.sdkTab = t; syncState(); lastPaneKey = ''; renderPane(); }
+    function setSubtab(st) { route.subtab = st; syncState(); lastPaneKey = ''; renderPane(); }
+
+    // Actions
+    async function sendMsg() {
+      const body = document.getElementById('sb').value;
+      if (!body) { toast('Body required'); return; }
+      const p = { queueName: route.queue, messageBody: body };
+      const d = document.getElementById('sd').value;
+      if (d !== '') p.delaySeconds = parseInt(d, 10);
+      if (queueMeta.fifoQueue) {
+        p.messageGroupId = document.getElementById('sg').value.trim();
+        const dd = document.getElementById('sdd').value.trim();
+        if (dd) p.messageDeduplicationId = dd;
+      }
+      const res = await fetch('/api/messages/send', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(p) });
+      const data = await res.json();
+      if (res.ok) { toast(`Sent ${data.messageId.slice(0,8)}`); await loadStatus(); }
+      else toast(data.error || 'Send failed');
+    }
+
+    async function pollMsgs() {
+      const res = await fetch('/api/messages/poll', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          queueName: route.queue,
+          maxMessages: parseInt(document.getElementById('pm').value, 10) || 10,
+          waitTimeSeconds: parseInt(document.getElementById('pw').value, 10) || 0
+        })
+      });
+      if (res.ok) {
+        polledMessages = (await res.json()).messages || [];
+        await loadStatus();
+      } else {
+        toast('Poll failed');
+      }
+    }
+
+    async function deleteMsg(rh) {
+      const res = await fetch('/api/messages/delete', {
+        method: 'DELETE', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ queueName: route.queue, receiptHandle: rh })
+      });
+      if (res.ok) {
+        polledMessages = polledMessages.filter(m => m.receiptHandle !== rh);
+        await loadStatus();
+      } else {
+        toast('Delete failed');
+      }
+    }
+
+    async function redriveOne(id) {
+      const res = await fetch(`/api/queues/${encodeURIComponent(route.queue)}/redrive`, {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ messageId: id })
+      });
+      if (res.ok) { toast('Redriven'); await loadStatus(); }
+    }
+
+    async function saveConfig() {
+      const res = await fetch(`/api/queues/${encodeURIComponent(route.queue)}/attributes`, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ attributes: {
+          VisibilityTimeout: document.getElementById('ev').value,
+          DelaySeconds: document.getElementById('ed').value,
+          MessageRetentionPeriod: document.getElementById('er').value,
+          ReceiveMessageWaitTimeSeconds: document.getElementById('ew').value
+        }})
+      });
+      if (res.ok) { toast('Saved'); await loadStatus(); }
+    }
+
+    let confirmResolve = null;
+    function askConfirm(title, body, okLabel) {
+      return new Promise((resolve) => {
+        confirmResolve = resolve;
+        document.getElementById('confirmTitle').textContent = title;
+        document.getElementById('confirmBody').textContent = body;
+        const okBtn = document.getElementById('okConfirmBtn');
+        okBtn.textContent = okLabel;
+        document.getElementById('confirmModal').hidden = false;
+        okBtn.focus();
+      });
+    }
+    function closeConfirm(result = false) {
+      document.getElementById('confirmModal').hidden = true;
+      if (confirmResolve) { const r = confirmResolve; confirmResolve = null; r(result); }
+    }
+    document.getElementById('cancelConfirmBtn').onclick = () => closeConfirm(false);
+    document.getElementById('confirmBackdrop').onclick = () => closeConfirm(false);
+    document.getElementById('okConfirmBtn').onclick = () => closeConfirm(true);
+
+    async function purgeQueue(name, btn) {
+      if (!await askConfirm(`Purge ${name}?`, 'All messages in this queue will be permanently removed.', 'Purge')) return;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch(`/api/queues/${encodeURIComponent(name)}/purge`, { method: 'POST' });
+        if (!res.ok) toast('Purge failed');
+        await loadStatus();
+      } finally { if (btn) btn.disabled = false; }
+    }
+
+    async function deleteQueue(name, btn) {
+      if (!await askConfirm(`Delete ${name}?`, 'The queue and all its messages will be permanently removed.', 'Delete')) return;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch(`/api/queues/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        if (!res.ok) toast('Delete failed');
+        if (res.ok && route.kind === 'queue' && route.queue === name) navigate({ kind: 'overview', queue: null, subtab: 'messages' });
+        await loadStatus();
+      } finally { if (btn) btn.disabled = false; }
+    }
+
+    async function createKey() {
+      const name = document.getElementById('kn').value.trim();
+      if (!name) { toast('Name required'); return; }
+      const res = await fetch('/api/auth/access-keys', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ name, description: document.getElementById('kd').value.trim() })
+      });
+      if (res.ok) { newSecret = await res.json(); await loadKeys(); renderPane(); }
+    }
+    async function deactivateKey(id) {
+      await fetch('/api/auth/access-keys/deactivate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ accessKeyId: id }) });
+      await loadKeys(); renderPane();
+    }
+    async function deleteKey(id) {
+      await fetch(`/api/auth/access-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await loadKeys(); renderPane();
+    }
+
+    // Inspector modal
+    function inspectMsg(idx) {
+      const m = queueMessages[idx];
+      document.getElementById('inspectContent').innerHTML = `
+        <div style="font-size:12px;margin-bottom:12px;line-height:1.7">
+          <div><strong>ID:</strong> ${esc(m.id)}</div>
+          <div><strong>MD5:</strong> ${esc(m.md5OfBody)}</div>
+          <div><strong>Receives:</strong> ${m.receiveCount}</div>
+          ${m.messageGroupId ? `<div><strong>Group:</strong> ${esc(m.messageGroupId)}</div>` : ''}
+          ${m.sequenceNumber ? `<div><strong>Seq:</strong> ${esc(m.sequenceNumber)}</div>` : ''}
+        </div>
+        <pre class="codeblock">${esc(pretty(m.body))}</pre>`;
+      document.getElementById('inspectModal').hidden = false;
+    }
+    const closeInspect = () => { document.getElementById('inspectModal').hidden = true; };
+    document.getElementById('closeInspectBtn').onclick = closeInspect;
+    document.getElementById('inspectBackdrop').onclick = closeInspect;
+
+    // Create Queue modal
+    function openCreateModal() { document.getElementById('createModal').hidden = false; document.getElementById('cqName').focus(); }
+    const closeCreateModal = () => { document.getElementById('createModal').hidden = true; };
+    document.getElementById('cancelCreateBtn').onclick = closeCreateModal;
+    document.getElementById('createBackdrop').onclick = closeCreateModal;
+    document.getElementById('cqType').onchange = (e) => {
+      document.getElementById('cqFifoRow').style.display = e.target.value === 'fifo' ? 'block' : 'none';
+    };
+    document.getElementById('submitCreateBtn').onclick = async () => {
+      let name = document.getElementById('cqName').value.trim();
+      if (!name) return;
+      const isFifo = document.getElementById('cqType').value === 'fifo';
+      if (isFifo && !name.endsWith('.fifo')) name += '.fifo';
+      const attrs = {
+        VisibilityTimeout: document.getElementById('cqVis').value || '30',
+        DelaySeconds: document.getElementById('cqDelay').value || '0',
+        MessageRetentionPeriod: document.getElementById('cqRet').value || '1209600',
+        ReceiveMessageWaitTimeSeconds: document.getElementById('cqWait').value || '0'
+      };
+      if (isFifo) {
+        attrs.FifoQueue = 'true';
+        attrs.ContentBasedDeduplication = document.getElementById('cqCbd').checked ? 'true' : 'false';
+      }
+      const dlq = document.getElementById('cqDlq').value.trim();
+      if (dlq) {
+        await fetch('/api/queues', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ queueName: dlq, attributes: isFifo ? { FifoQueue: 'true' } : {} }) });
+        attrs.DeadLetterQueueName = dlq;
+        attrs.MaxReceiveCount = document.getElementById('cqMaxRc').value || '3';
+      }
+      const res = await fetch('/api/queues', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ queueName: name, attributes: attrs }) });
+      if (res.ok) {
+        closeCreateModal();
+        document.getElementById('cqName').value = '';
+        await loadStatus();
+        navigate({ kind: 'queue', queue: name, subtab: 'messages' });
+      } else {
+        toast((await res.json()).error || 'Failed');
+      }
+    };
+
+    // Command Palette (⌘K)
+    const cmdModal = document.getElementById('cmdPalette');
+    const cmdInput = document.getElementById('cmdInput');
+    let cmdSel = 0;
+    function getCmdItems() {
+      const q = cmdInput.value.toLowerCase();
+      const items = [
+        ...(statusData.queues || []).map(x => ({ label: x.name, tag: x.fifoQueue ? 'FIFO' : 'STD', run: () => navigate({ kind: 'queue', queue: x.name, subtab: 'messages' }) })),
+        { label: 'New queue', tag: 'ACTION', run: () => openCreateModal() },
+        { label: 'Overview', tag: 'NAV', run: () => navigate({ kind: 'overview', queue: null, subtab: 'messages' }) },
+        { label: 'Access Keys', tag: 'NAV', run: () => navigate({ kind: 'keys', queue: null, subtab: 'messages' }) },
+        { label: 'SDK snippet', tag: 'NAV', run: () => navigate({ kind: 'sdk', queue: null, subtab: 'messages' }) }
+      ];
+      return q ? items.filter(i => i.label.toLowerCase().includes(q)) : items;
+    }
+    function renderCmdList() {
+      const items = getCmdItems();
+      cmdSel = Math.min(cmdSel, Math.max(0, items.length - 1));
+      document.getElementById('cmdList').innerHTML = items.map((it, i) => `
+        <div class="sx__item ${i === cmdSel ? 'is-sel' : ''}" data-ci="${i}">
+          <strong>${esc(it.label)}</strong>
+          <span class="pill pill--std">${it.tag}</span>
+        </div>`).join('');
+      document.querySelectorAll('[data-ci]').forEach(el => {
+        el.onclick = () => { const it = items[parseInt(el.dataset.ci, 10)]; closeCmd(); if (it) it.run(); };
+      });
+    }
+    function openCmd() { cmdModal.hidden = false; cmdInput.value = ''; cmdSel = 0; renderCmdList(); cmdInput.focus(); }
+    function closeCmd() { cmdModal.hidden = true; }
+    document.getElementById('openCmdBtn').onclick = openCmd;
+    document.getElementById('closeCmdBtn').onclick = closeCmd;
+    document.getElementById('cmdBackdrop').onclick = closeCmd;
+    cmdInput.oninput = () => { cmdSel = 0; renderCmdList(); };
+    cmdInput.onkeydown = (e) => {
+      const items = getCmdItems();
+      if (e.key === 'ArrowDown') { e.preventDefault(); cmdSel = (cmdSel + 1) % Math.max(1, items.length); renderCmdList(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); cmdSel = (cmdSel - 1 + Math.max(1, items.length)) % Math.max(1, items.length); renderCmdList(); }
+      else if (e.key === 'Enter' && items[cmdSel]) { e.preventDefault(); const fn = items[cmdSel].run; closeCmd(); fn(); }
+    };
+
+    // Global nav & shortcuts
+    Object.assign(window, {
+      navigate, openCreateModal, copyText, purgeQueue, deleteQueue, setSubtab, setSdkTab,
+      inspectMsg, redriveOne, deleteMsg, sendMsg, pollMsgs, saveConfig,
+      createKey, deactivateKey, deleteKey,
+    });
+    document.querySelectorAll('[data-route]').forEach(a => {
+      a.onclick = (e) => { e.preventDefault(); navigate({ kind: a.dataset.route, queue: null, subtab: 'messages' }); };
+    });
+    document.getElementById('refreshBtn').onclick = () => { loadStatus(); toast('Refreshed'); };
+    document.getElementById('logoutBtn').onclick = () => fetch('/logout', { method: 'POST' }).then(() => window.location.href = '/login');
+    const onPop = () => { parseInitialRoute(); syncState(); updateTopNav(); highlightSidebar(); loadStatus(); };
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); cmdModal.hidden ? openCmd() : closeCmd(); }
+      else if (e.key === 'Escape') { closeCmd(); closeCreateModal(); closeInspect(); closeConfirm(false); closeMobileDrawer(); }
+      else if (e.key === 'r' && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)) { loadStatus(); toast('Refreshed'); }
+    };
+    window.addEventListener('popstate', onPop);
+    document.addEventListener('keydown', onKey);
+
+    if (window.__SMQ_HMR__) {
+      updateTopNav();
+      document.getElementById('treeTotal').textContent = `${statusData.totalQueues ?? 0}`;
+      document.getElementById('metaAdapter').textContent = statusData.storageAdapter || 'sqlite';
+      document.getElementById('metaUptime').textContent = `up ${fmtUptime(statusData.uptimeSeconds || 0)}`;
+      renderSidebar();
+      renderPane();
+      loadStatus(true);
+    } else {
+      parseInitialRoute();
+      syncState();
+      updateTopNav();
+      loadStatus();
+    }
+    const pollTimer = setInterval(() => loadStatus(true), 5000);
+    window.__SMQ_DISPOSE__ = () => {
+      syncState();
+      clearInterval(pollTimer);
+      window.removeEventListener('popstate', onPop);
+      document.removeEventListener('keydown', onKey);
+    };
+    })();
+  </script>
 </body>
 </html>

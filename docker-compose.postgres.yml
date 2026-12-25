@@ -32,7 +32,6 @@ services:
       - STORAGE_ADAPTER=postgres
       - DATABASE_URL=postgres://smquser:smqpassword@postgres:5432/simplemessagequeue?sslmode=disable
       - BASE_URL=http://localhost:8080
-      - GIN_MODE=release
     healthcheck:
       test:
         [

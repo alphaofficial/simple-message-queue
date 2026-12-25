@@ -1,0 +1,10 @@
+Package {
+    name: "smq_storage_sqlite"
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "smq_core" }
+        Dep { name: "smq_protocol" }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
