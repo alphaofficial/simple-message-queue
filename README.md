@@ -10,6 +10,7 @@ An AWS SQS-compatible message queue server with pluggable storage backends and a
 - [Client Usage](#client-usage)
 - [Supported SQS Operations](#supported-sqs-operations)
 - [Development & Testing](#development--testing)
+- [License](#license)
 
 ## Quick Start
 
@@ -120,3 +121,7 @@ blood test
 # End-to-end AWS SDK v3 suite (memory | sqlite | postgres | scylla | all)
 ./scripts/test-e2e.sh all
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
