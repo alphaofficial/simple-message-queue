@@ -45,14 +45,16 @@ jobs:
           path: |
             ~/.blood
             .blood
-          key: blood-${{ runner.os }}-${{ hashFiles('package.lock') }}
+          key: blood-0.0.19-${{ runner.os }}-${{ hashFiles('package.lock') }}
           restore-keys: |
-            blood-${{ runner.os }}-
+            blood-0.0.19-${{ runner.os }}-
 
       - name: Install Blood (if not cached)
+        env:
+          BLOOD_VERSION: "0.0.19"
         run: |
-          if ! command -v blood >/dev/null 2>&1 && [[ ! -x "$HOME/.blood/bin/blood" ]]; then
-            curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          if [[ ! -x "$HOME/.blood/toolchains/v${BLOOD_VERSION}/blood" ]]; then
+            curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh -s -- --version "$BLOOD_VERSION"
           fi
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
