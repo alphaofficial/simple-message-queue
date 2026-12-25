@@ -92,7 +92,6 @@ pub fn ddb_call(
         req0
             .with_header("Content-Type", "application/x-amz-json-1.0")?
             .with_header("X-Amz-Target", target.clone())?
-            .with_header("Host", host.clone())?
     } catch {
         _ => fail .Backend { detail: "Invalid Alternator request header" }
     }

@@ -533,6 +533,9 @@ pub fn execute(
                 }
                 let remaining = (deadline_ms - cur_now).to_u64()
                 engine.wait_hub.wait_for_change(qname, gen_before, remaining)
+                if engine.wait_hub.generation(qname) == gen_before && now_ms() >= deadline_ms {
+                    break []
+                }
                 continue()
             }
 

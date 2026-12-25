@@ -200,3 +200,9 @@ test "engine_dlq_redrive_and_cascade_delete" {
         }
     }
 }
+
+test "mem_storage_passes_shared_storage_contract" {
+    provide { std.sys.Random.Live, MemStorage } {
+        smq_core.run_storage_contract()?
+    }
+}

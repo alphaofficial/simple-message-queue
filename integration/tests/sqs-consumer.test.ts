@@ -26,7 +26,7 @@ describe("SQS Consumer Integration Tests", () => {
   describe("Basic Message Consumption", () => {
     let queueUrl: string;
 
-    beforeAll(async () => {
+    beforeEach(async () => {
       const queueName = generateTestQueueName("consumer-basic");
       const createResult = await sqsClient.send(new CreateQueueCommand({
         QueueName: queueName
@@ -199,7 +199,7 @@ describe("SQS Consumer Integration Tests", () => {
   describe("Error Handling", () => {
     let queueUrl: string;
 
-    beforeAll(async () => {
+    beforeEach(async () => {
       const queueName = generateTestQueueName("consumer-errors");
       const createResult = await sqsClient.send(new CreateQueueCommand({
         QueueName: queueName,
@@ -334,6 +334,8 @@ describe("SQS Consumer Integration Tests", () => {
       const consumer = Consumer.create({
         queueUrl,
         sqs: sqsClient,
+        waitTimeSeconds: 0,
+        pollingWaitTimeMs: 200,
         handleMessage: async (message) => {
           // Message handler
         }
@@ -357,7 +359,7 @@ describe("SQS Consumer Integration Tests", () => {
   describe("Message Processing States", () => {
     let queueUrl: string;
 
-    beforeAll(async () => {
+    beforeEach(async () => {
       const queueName = generateTestQueueName("consumer-states");
       const createResult = await sqsClient.send(new CreateQueueCommand({
         QueueName: queueName

@@ -1,8 +1,9 @@
 import { SQSClient } from "@aws-sdk/client-sqs";
 
 interface TestContainers {
-  postgres: any;
-  smq: any;
+  external?: boolean;
+  postgres?: any;
+  smq?: any;
   smqPort: number;
   smqHost: string;
 }
@@ -11,15 +12,25 @@ declare global {
   var __CONTAINERS__: TestContainers;
 }
 
-export function createSQSClient(): SQSClient {
-  const containers = global.__CONTAINERS__;
-  
-  if (!containers || !containers.smqPort) {
-    throw new Error("Test containers not initialized. Make sure jestGlobalSetup ran successfully.");
+function getEndpointParts(): { host: string; port: number } {
+  if (process.env.SMQ_TEST_URL) {
+    const parsed = new URL(process.env.SMQ_TEST_URL);
+    return {
+      host: parsed.hostname,
+      port: parsed.port ? parseInt(parsed.port, 10) : (parsed.protocol === "https:" ? 443 : 80),
+    };
   }
+  const containers = global.__CONTAINERS__;
+  if (!containers || !containers.smqPort) {
+    throw new Error("Test containers not initialized. Set SMQ_TEST_URL or run jestGlobalSetup.");
+  }
+  return { host: containers.smqHost, port: containers.smqPort };
+}
 
+export function createSQSClient(): SQSClient {
+  const { host, port } = getEndpointParts();
   return new SQSClient({
-    endpoint: `http://${containers.smqHost}:${containers.smqPort}`,
+    endpoint: `http://${host}:${port}`,
     region: "us-east-1",
     credentials: {
       accessKeyId: "test-access-key",
@@ -29,8 +40,8 @@ export function createSQSClient(): SQSClient {
 }
 
 export function getQueueUrl(queueName: string): string {
-  const containers = global.__CONTAINERS__;
-  return `http://${containers.smqHost}:${containers.smqPort}/${queueName}`;
+  const { host, port } = getEndpointParts();
+  return `http://${host}:${port}/${queueName}`;
 }
 
 export function generateTestQueueName(testName: string): string {
@@ -46,7 +57,6 @@ export async function cleanupQueue(sqsClient: SQSClient, queueUrl: string): Prom
     const { DeleteQueueCommand } = await import("@aws-sdk/client-sqs");
     await sqsClient.send(new DeleteQueueCommand({ QueueUrl: queueUrl }));
   } catch (error) {
-    // Ignore cleanup errors
     console.warn(`Failed to cleanup queue ${queueUrl}:`, error);
   }
 }
@@ -54,22 +64,15 @@ export async function cleanupQueue(sqsClient: SQSClient, queueUrl: string): Prom
 export async function purgeQueue(sqsClient: SQSClient, queueUrl: string): Promise<void> {
   try {
     const { ReceiveMessageCommand, DeleteMessageCommand } = await import("@aws-sdk/client-sqs");
-    
-    // Keep receiving and deleting messages until queue is empty
     let messagesDeleted = 0;
-    while (messagesDeleted < 100) { // Safety limit to prevent infinite loop
+    while (messagesDeleted < 100) {
       const result = await sqsClient.send(new ReceiveMessageCommand({
         QueueUrl: queueUrl,
         MaxNumberOfMessages: 10,
         VisibilityTimeout: 1,
         WaitTimeSeconds: 1
       }));
-      
-      if (!result.Messages || result.Messages.length === 0) {
-        break;
-      }
-      
-      // Delete all received messages
+      if (!result.Messages || result.Messages.length === 0) break;
       for (const message of result.Messages) {
         if (message.ReceiptHandle) {
           await sqsClient.send(new DeleteMessageCommand({
@@ -81,7 +84,6 @@ export async function purgeQueue(sqsClient: SQSClient, queueUrl: string): Promis
       }
     }
   } catch (error) {
-    // Ignore purge errors
     console.warn(`Failed to purge queue ${queueUrl}:`, error);
   }
 }

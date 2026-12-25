@@ -1,0 +1,218 @@
+namespace smq_core;
+
+priv fn make_test_msg(id: str, queue: str, body: str, now_ms: i64, avail_ms: i64, max_rc: u32) -> Message {
+    Message {
+        id: id.clone(),
+        queue_name: queue.clone(),
+        body: body.clone(),
+        attributes: Map.new(),
+        message_attributes: Map.new(),
+        receipt_handle: "rh-init-${id}",
+        receive_count: 0u32,
+        max_receive_count: max_rc,
+        created_at_ms: now_ms,
+        available_at_ms: avail_ms,
+        visible_at_ms: avail_ms,
+        delay_seconds: 0u32,
+        md5_of_body: md5_str_hex(body),
+        md5_of_attributes: "",
+        message_group_id: .None,
+        message_deduplication_id: .None,
+        sequence_number: .None,
+        deduplication_hash: .None,
+    }
+}
+
+/// Canonical conformance suite every SmqStorage implementation must pass.
+pub fn run_storage_contract() needs { SmqStorage } fails { StorageError } {
+    // 1. Queue CRUD + prefix listing + attributes update
+    let dlq = default_queue("c-orders-dlq", "http://localhost:8080/c-orders-dlq", 1000)
+    SmqStorage.create_queue(dlq)?
+
+    let q = default_queue("c-orders", "http://localhost:8080/c-orders", 1000)
+    q.dead_letter_queue_name = .Some("c-orders-dlq")
+    q.max_receive_count = 1u32
+    SmqStorage.create_queue(q)?
+
+    let got = SmqStorage.get_queue("c-orders")?
+    assert got.is_some()
+    let listed = SmqStorage.list_queues("c-orders")?
+    assert listed.len() == 2u64
+
+    let updated = default_queue("c-orders", "http://localhost:8080/c-orders", 1000)
+    updated.visibility_timeout_seconds = 45u32
+    updated.dead_letter_queue_name = .Some("c-orders-dlq")
+    updated.max_receive_count = 1u32
+    SmqStorage.update_queue_attributes(updated)?
+    let got2 = SmqStorage.get_queue("c-orders")?
+    match got2 {
+        .Some(gq) => assert gq.visibility_timeout_seconds == 45u32
+        .None => assert false
+    }
+
+    // 2. Standard send / stats / delayed visibility / receive / visibility extend / delete
+    let m1 = make_test_msg("m1", "c-orders", "hello standard", 1000, 1000, 1u32)
+    assert SmqStorage.send_message(m1, 300000)? == .Inserted
+
+    let m_delay = make_test_msg("m-delay", "c-orders", "delayed body", 1000, 5000, 1u32)
+    assert SmqStorage.send_message(m_delay, 300000)? == .Inserted
+
+    let st0 = SmqStorage.get_queue_stats("c-orders", 1000)?
+    assert st0.available == 1u64
+    assert st0.delayed == 1u64
+    assert st0.in_flight == 0u64
+
+    let r1 = SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: "c-orders",
+        max_messages: 10u32,
+        visibility_timeout_ms: 3000,
+        now_ms: 1000,
+        is_fifo: false,
+        max_receive_count: 1u32,
+        dlq_name: .Some("c-orders-dlq"),
+    })?
+    assert r1.len() == 1u64
+    assert r1[0].body == "hello standard"
+
+    let st1 = SmqStorage.get_queue_stats("c-orders", 2000)?
+    assert st1.available == 0u64
+    assert st1.in_flight == 1u64
+    assert st1.delayed == 1u64
+
+    // Change visibility to 0 -> immediately available again; next receive hits max_receive_count -> DLQ
+    SmqStorage.change_visibility("c-orders", r1[0].receipt_handle.clone(), 2500)?
+    let r2 = SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: "c-orders",
+        max_messages: 10u32,
+        visibility_timeout_ms: 3000,
+        now_ms: 2600,
+        is_fifo: false,
+        max_receive_count: 1u32,
+        dlq_name: .Some("c-orders-dlq"),
+    })?
+    assert r2.is_empty()
+
+    let dlq_msgs = SmqStorage.list_messages_for_dashboard("c-orders-dlq", 10u32)?
+    assert dlq_msgs.len() == 1u64
+    assert dlq_msgs[0].body == "hello standard"
+
+    // 3. Redrive back to source queue, then purge
+    let moved = SmqStorage.redrive_messages("c-orders-dlq", [dlq_msgs[0].id.clone()], "c-orders", 6000)?
+    assert moved == 1u64
+
+    let st_after_redrive = SmqStorage.get_queue_stats("c-orders", 6000)?
+    assert st_after_redrive.available == 2u64
+
+    SmqStorage.purge_queue("c-orders")?
+    let st_after_purge = SmqStorage.get_queue_stats("c-orders", 6000)?
+    assert st_after_purge.available == 0u64
+    assert st_after_purge.in_flight == 0u64
+    assert st_after_purge.delayed == 0u64
+
+    // 4. Cascade delete removes both c-orders and c-orders-dlq
+    SmqStorage.delete_queue("c-orders")?
+    assert SmqStorage.list_queues("c-orders")?.is_empty()
+
+    // 5. FIFO ordering, group head-of-line lock, and post-delete 5-minute deduplication
+    let fq = default_queue("c-pay.fifo", "http://localhost:8080/c-pay.fifo", 1000)
+    fq.fifo_queue = true
+    SmqStorage.create_queue(fq)?
+
+    let fm1 = make_test_msg("fm1", "c-pay.fifo", "G1-1", 1000, 1000, 0u32)
+    fm1.message_group_id = .Some("g1")
+    fm1.message_deduplication_id = .Some("d1")
+    fm1.deduplication_hash = .Some("d1")
+    fm1.sequence_number = .Some("00000000000000000001")
+    assert SmqStorage.send_message(fm1, 300000)? == .Inserted
+
+    let fm2 = make_test_msg("fm2", "c-pay.fifo", "G1-2", 1001, 1001, 0u32)
+    fm2.message_group_id = .Some("g1")
+    fm2.message_deduplication_id = .Some("d2")
+    fm2.deduplication_hash = .Some("d2")
+    fm2.sequence_number = .Some("00000000000000000002")
+    assert SmqStorage.send_message(fm2, 300000)? == .Inserted
+
+    let fm3 = make_test_msg("fm3", "c-pay.fifo", "G2-1", 1002, 1002, 0u32)
+    fm3.message_group_id = .Some("g2")
+    fm3.message_deduplication_id = .Some("d3")
+    fm3.deduplication_hash = .Some("d3")
+    fm3.sequence_number = .Some("00000000000000000003")
+    assert SmqStorage.send_message(fm3, 300000)? == .Inserted
+
+    // Receive 1 -> gets G1-1, locking g1
+    let fr1 = SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: "c-pay.fifo",
+        max_messages: 1u32,
+        visibility_timeout_ms: 10000,
+        now_ms: 2000,
+        is_fifo: true,
+        max_receive_count: 0u32,
+        dlq_name: .None,
+    })?
+    assert fr1.len() == 1u64
+    assert fr1[0].body == "G1-1"
+
+    // Next receive must skip G1-2 (g1 locked) and return G2-1
+    let fr2 = SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: "c-pay.fifo",
+        max_messages: 10u32,
+        visibility_timeout_ms: 10000,
+        now_ms: 2000,
+        is_fifo: true,
+        max_receive_count: 0u32,
+        dlq_name: .None,
+    })?
+    assert fr2.len() == 1u64
+    assert fr2[0].body == "G2-1"
+
+    // Delete G1-1 -> unlocks g1 and records post-delete dedup
+    SmqStorage.delete_message("c-pay.fifo", fr1[0].receipt_handle.clone())?
+
+    // Resending dedup d1 within 5 minutes must deduplicate to fm1
+    let fm1_dup = make_test_msg("fm1-dup", "c-pay.fifo", "G1-1", 3000, 3000, 0u32)
+    fm1_dup.message_group_id = .Some("g1")
+    fm1_dup.message_deduplication_id = .Some("d1")
+    fm1_dup.deduplication_hash = .Some("d1")
+    fm1_dup.sequence_number = .Some("00000000000000000004")
+    match SmqStorage.send_message(fm1_dup, 300000)? {
+        .Deduplicated { message_id, .. } => assert message_id == "fm1"
+        .Inserted => assert false
+    }
+
+    // Now G1-2 is deliverable
+    let fr3 = SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: "c-pay.fifo",
+        max_messages: 10u32,
+        visibility_timeout_ms: 10000,
+        now_ms: 3000,
+        is_fifo: true,
+        max_receive_count: 0u32,
+        dlq_name: .None,
+    })?
+    assert fr3.len() == 1u64
+    assert fr3[0].body == "G1-2"
+
+    SmqStorage.delete_queue("c-pay.fifo")?
+
+    // 6. Access keys CRUD
+    SmqStorage.create_access_key(AccessKey {
+        access_key_id: "AKIA_CONTRACT_1",
+        secret_access_key: "secret-1",
+        name: "contract-key",
+        description: "test",
+        created_at_ms: 1000,
+        last_used_at_ms: .None,
+        active: true,
+    })?
+    let k1 = SmqStorage.get_access_key("AKIA_CONTRACT_1")?
+    assert k1.is_some()
+    SmqStorage.deactivate_access_key("AKIA_CONTRACT_1")?
+    let k2 = SmqStorage.get_access_key("AKIA_CONTRACT_1")?
+    match k2 {
+        .Some(k) => assert !k.active
+        .None => assert false
+    }
+    SmqStorage.delete_access_key("AKIA_CONTRACT_1")?
+    let k3 = SmqStorage.get_access_key("AKIA_CONTRACT_1")?
+    assert k3.is_none()
+}
