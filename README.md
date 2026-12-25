@@ -2,6 +2,12 @@
 
 SQS-compatible queue server with storage adapters for SQLite, PostgreSQL, ScyllaDB (Alternator / DynamoDB), and in-memory storage.
 
+- [Docker](#docker)
+- [Local Development](#local-development)
+- [Configuration](#configuration)
+- [Example (AWS SDK v3)](#example-aws-sdk-v3)
+- [Tests](#tests)
+
 ## Docker
 
 ```bash
