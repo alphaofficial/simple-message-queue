@@ -1,67 +1,75 @@
 # Simple Message Queue
 
-SQS-compatible queue server with storage adapters for SQLite, PostgreSQL, ScyllaDB (Alternator / DynamoDB), and in-memory storage.
+An AWS SQS-compatible message queue server with pluggable storage backends and a built-in web console.
 
 ## Contents
 
-- [Usage](#usage)
-  - [Docker](#docker)
-  - [Local Development](#local-development)
-  - [Configuration](#configuration)
-- [Example](#example)
-- [Tests](#tests)
+- [Quick Start](#quick-start)
+- [Storage Backends](#storage-backends)
+- [Configuration](#configuration)
+- [Client Usage](#client-usage)
+- [Supported SQS Operations](#supported-sqs-operations)
+- [Development & Testing](#development--testing)
 
-## Usage
-
-### Docker
+## Quick Start
 
 ```bash
-# SQLite (default)
 docker compose up -d
+```
 
-# PostgreSQL
+- **SQS endpoint:** `http://localhost:8080`
+- **Web console:** `http://localhost:8080`
+
+## Storage Backends
+
+Select a backend with `STORAGE_ADAPTER`. All adapters are compiled into the same binary and Docker image.
+
+### SQLite (default)
+
+```bash
+docker compose up -d
+```
+
+### PostgreSQL
+
+```bash
 docker compose -f docker-compose.postgres.yml up -d
+```
 
-# ScyllaDB (Alternator)
+### ScyllaDB (Alternator) / DynamoDB
+
+```bash
 docker compose -f docker-compose.scylla.yml up -d
 ```
 
-The server and web dashboard listen on `http://localhost:8080`.
-
-### Local Development
+### In-Memory
 
 ```bash
-blood build --release smq_server.main -o ./bin/smq
-
-# SQLite (default)
-./bin/smq
-
-# PostgreSQL
-STORAGE_ADAPTER=postgres DATABASE_URL="postgres://user:pass@localhost/db" ./bin/smq
-
-# ScyllaDB Alternator / DynamoDB
-STORAGE_ADAPTER=scylla SCYLLA_ENDPOINT="http://localhost:8000" ./bin/smq
-
-# In-memory
 STORAGE_ADAPTER=memory ./bin/smq
 ```
 
-### Configuration
+## Configuration
 
-- `STORAGE_ADAPTER`: `sqlite` (default), `postgres`, `scylla`, `dynamodb`, or `memory`
-- `SQLITE_DB_PATH`: SQLite file path (default: `./smq.db`)
-- `DATABASE_URL`: PostgreSQL connection string
-- `SCYLLA_ENDPOINT`: ScyllaDB Alternator or DynamoDB endpoint URL
-- `SCYLLA_ACCESS_KEY` / `SCYLLA_SECRET_KEY` / `SCYLLA_REGION`: Credentials and region for ScyllaDB / DynamoDB (default region: `us-east-1`)
-- `PORT`: Server port (default: `8080`)
-- `BASE_URL`: Base URL for queue URLs (default: `http://localhost:PORT`)
-- `ADMIN_USERNAME` / `ADMIN_PASSWORD`: Web dashboard credentials
-- `SMQ_AUTH_MODE`: `auto` (default), `strict`, or `none`
-- `SMQ_DEV`: Set to `1` for live template reload during development
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `8080` | HTTP listen port |
+| `BASE_URL` | `http://localhost:PORT` | Base URL returned in queue URLs |
+| `STORAGE_ADAPTER` | `sqlite` | `sqlite`, `postgres`, `scylla`, `dynamodb`, or `memory` |
+| `SQLITE_DB_PATH` | `./smq.db` | SQLite database file path |
+| `DATABASE_URL` | — | PostgreSQL connection string (`postgres` adapter) |
+| `SCYLLA_ENDPOINT` | `http://localhost:8000` | ScyllaDB Alternator or DynamoDB endpoint URL |
+| `SCYLLA_ACCESS_KEY` | — | Access key for ScyllaDB / DynamoDB |
+| `SCYLLA_SECRET_KEY` | — | Secret key for ScyllaDB / DynamoDB |
+| `SCYLLA_REGION` | `us-east-1` | Signing region for ScyllaDB / DynamoDB |
+| `SCYLLA_TABLE_PREFIX` | `smq_` | Table name prefix for ScyllaDB / DynamoDB |
+| `ADMIN_USERNAME` | — | Web console admin username |
+| `ADMIN_PASSWORD` | — | Web console admin password |
+| `SMQ_AUTH_MODE` | `auto` | SQS SigV4 auth mode: `auto`, `strict`, or `none` |
+| `SMQ_DEV` | — | Set to `1` for SSE-backed live template reload |
 
-## Example
+## Client Usage
 
-### TypeScript (AWS SDK v3)
+Point any AWS SQS SDK at `http://localhost:8080` (both JSON 1.0 and Query XML protocols are supported).
 
 ```typescript
 import { SQSClient, SendMessageCommand, ReceiveMessageCommand, DeleteMessageCommand } from "@aws-sdk/client-sqs";
@@ -84,7 +92,6 @@ const { Messages = [] } = await sqs.send(new ReceiveMessageCommand({
 }));
 
 for (const message of Messages) {
-  console.log("Received:", message.Body);
   await sqs.send(new DeleteMessageCommand({
     QueueUrl: "http://localhost:8080/my-queue",
     ReceiptHandle: message.ReceiptHandle
@@ -92,9 +99,21 @@ for (const message of Messages) {
 }
 ```
 
-## Tests
+## Supported SQS Operations
+
+- **Queues:** `CreateQueue`, `DeleteQueue`, `ListQueues`, `GetQueueUrl`, `GetQueueAttributes`, `SetQueueAttributes`, `PurgeQueue`
+- **Messages:** `SendMessage`, `SendMessageBatch`, `ReceiveMessage`, `DeleteMessage`, `DeleteMessageBatch`, `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch`
+- **Semantics:** Standard and FIFO (`.fifo`) queues, message group locking, content-based & 5-minute deduplication, delivery delays, long polling (`WaitTimeSeconds` up to 20s), dead-letter queues (`RedrivePolicy` + redrive), and AWS SigV4 authentication.
+
+## Development & Testing
 
 ```bash
+# Build native release binary
+blood build --release smq_server.main -o ./bin/smq
+
+# Run with live template reload
+SMQ_DEV=1 ADMIN_USERNAME=root ADMIN_PASSWORD=password ./bin/smq
+
 # Unit and shared storage contract tests
 blood test
 
