@@ -88,7 +88,7 @@ priv fn run_server_with_storage(cfg: ServerConfig, tmpl: Templates) -> u8 needs 
             defer pool.release()
             let engine = smq_engine.SmqEngine.new(cfg.base_url)
             let worker_engine = std.sync.Shared.new_mutex(engine.share())
-            let sessions = SessionStore.new()
+            let sessions = SessionStore.new("smq-session:${cfg.admin_username}:${cfg.admin_password}")
             provide { SmqWorker(cfg, move worker_engine) } {
                 scope {
                     let t_pool = fork { pool.run() }
