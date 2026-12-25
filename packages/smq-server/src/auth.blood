@@ -3,47 +3,68 @@ namespace smq_server;
 pub const SESSION_TTL_MS: i64 = 86400000
 
 pub linear struct SessionStore {
-    priv sessions: std.sync.Shared<std.sync.Mutex<Map<str, i64>>>
+    priv secret: str
+    priv revoked: std.sync.Shared<std.sync.Mutex<Map<str, i64>>>
 }
 
-pub fn SessionStore.new() -> SessionStore {
+pub fn SessionStore.new(secret: str) -> SessionStore {
     SessionStore {
-        sessions: std.sync.Shared.new_mutex(Map.new()),
+        secret: secret.clone(),
+        revoked: std.sync.Shared.new_mutex(Map.new()),
     }
 }
 
 pub fn SessionStore.share(s: SessionStore) -> SessionStore {
     SessionStore {
-        sessions: s.sessions.share(),
+        secret: s.secret.clone(),
+        revoked: s.revoked.share(),
     }
 }
 
 pub fn SessionStore.release(move s: SessionStore) {
-    let SessionStore { sessions } = s
-    std.sync.Shared.release_mutex(move sessions)
+    let SessionStore { secret: _, revoked } = s
+    std.sync.Shared.release_mutex(move revoked)
+}
+
+fn sign_session(secret: str, payload: str) -> str {
+    let mac = std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(payload))
+    std.enc.hex_32(mac)
 }
 
 pub fn SessionStore.create_session(s: SessionStore, now_ms: i64) -> str needs { std.sys.Random } {
-    let raw = try { std.sys.Random.bytes(32u64)? } catch { std.os.Errno { .. } => [] }
-    let token = if raw.len() == 32u64 {
+    let raw = try { std.sys.Random.bytes(16u64)? } catch { std.os.Errno { .. } => [] }
+    let nonce = if raw.len() == 16u64 {
         std.enc.hex_str(raw.view_of())
     } else {
         smq_engine.new_uuid_str()
     }
-    std.sync.Shared.with_mutex(s.sessions) { mut map =>
-        map.insert(token.clone(), now_ms + SESSION_TTL_MS)
-    }
-    token
+    let exp = now_ms + SESSION_TTL_MS
+    let payload = "${nonce}.${exp}"
+    let sig = sign_session(s.secret, payload)
+    "${payload}.${sig}"
 }
 
 pub fn SessionStore.is_valid(s: SessionStore, token: str, now_ms: i64) -> bool {
     if token.is_empty() {
         return false
     }
-    std.sync.Shared.with_mutex(s.sessions) { mut map =>
-        let .Some(exp) = map.get_cloned(token) else { return false }
-        if exp <= now_ms {
-            map.remove(token)
+    let parts = token.split(".")
+    if parts.len() != 3u64 {
+        return false
+    }
+    let nonce = parts[0]
+    let exp_str = parts[1]
+    let sig = parts[2]
+    let exp = try { std.text.parse_i64(exp_str)? } catch { _ => return false }
+    if exp <= now_ms {
+        return false
+    }
+    let expected = sign_session(s.secret, "${nonce}.${exp_str}")
+    if !smq_core.constant_time_eq(std.bytes.of_str(sig), std.bytes.of_str(expected)) {
+        return false
+    }
+    std.sync.Shared.with_mutex(s.revoked) { mut map =>
+        if map.get_cloned(token) is .Some(_) {
             return false
         }
         true
@@ -54,8 +75,8 @@ pub fn SessionStore.revoke(s: SessionStore, token: str) {
     if token.is_empty() {
         return
     }
-    std.sync.Shared.with_mutex(s.sessions) { mut map =>
-        map.remove(token)
+    std.sync.Shared.with_mutex(s.revoked) { mut map =>
+        map.insert(token.clone(), 1i64)
         ()
     }
 }
