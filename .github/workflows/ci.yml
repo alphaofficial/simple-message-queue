@@ -62,6 +62,7 @@ jobs:
         env:
           BLOOD_CC: clang
         run: |
+          blood pkg fetch
           blood check
           blood test
           blood build --release smq_server.main -o ./bin/smq
