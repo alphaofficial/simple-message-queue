@@ -2,7 +2,7 @@ namespace smq_server;
 
 priv const MCP_PROTOCOL_VERSION: str = "2025-03-26"
 
-priv const MCP_TOOLS_JSON: str = "{\"tools\":[{\"name\":\"list_queues\",\"description\":\"List message queues and their message counts (available, in-flight, delayed).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"description\":\"Optional queue name prefix filter.\"}},\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"get_queue\",\"description\":\"Get configuration attributes, URL, DLQ link, and live message counts for a queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"create_queue\",\"description\":\"Create a standard or FIFO queue (append .fifo to queue_name for FIFO).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name (must end in .fifo if fifo is true).\"},\"fifo\":{\"type\":\"boolean\",\"description\":\"Create a FIFO queue.\"},\"visibility_timeout\":{\"type\":\"integer\",\"description\":\"Default visibility timeout in seconds (0-43200).\"},\"delay_seconds\":{\"type\":\"integer\",\"description\":\"Default delivery delay in seconds (0-900).\"},\"message_retention_period\":{\"type\":\"integer\",\"description\":\"Retention period in seconds (60-1209600).\"},\"content_based_deduplication\":{\"type\":\"boolean\",\"description\":\"Enable content-based deduplication for FIFO queues.\"},\"dead_letter_queue\":{\"type\":\"string\",\"description\":\"Optional existing DLQ name to route failed messages to.\"},\"max_receive_count\":{\"type\":\"integer\",\"description\":\"Receive attempts before moving to dead_letter_queue (default 5).\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"delete_queue\",\"description\":\"Permanently delete a queue and all of its messages.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue to delete.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":false}},{\"name\":\"purge_queue\",\"description\":\"Delete all messages in a queue without deleting the queue itself.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue to purge.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":true}},{\"name\":\"send_message\",\"description\":\"Publish a message to a queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Target queue name.\"},\"body\":{\"type\":\"string\",\"description\":\"Message payload string.\"},\"delay_seconds\":{\"type\":\"integer\",\"description\":\"Per-message delivery delay in seconds (0-900).\"},\"message_group_id\":{\"type\":\"string\",\"description\":\"Required for FIFO queues.\"},\"message_deduplication_id\":{\"type\":\"string\",\"description\":\"Optional deduplication ID for FIFO queues.\"}},\"required\":[\"queue_name\",\"body\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}},{\"name\":\"receive_messages\",\"description\":\"Receive and lock up to 10 available messages from a queue. Returns receipt_handle values needed for delete_message.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Source queue name.\"},\"max_messages\":{\"type\":\"integer\",\"description\":\"Max messages to return (1-10, default 1).\"},\"visibility_timeout\":{\"type\":\"integer\",\"description\":\"Lock duration in seconds (0-43200).\"},\"wait_time_seconds\":{\"type\":\"integer\",\"description\":\"Long-poll wait time in seconds (0-20, default 0).\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}},{\"name\":\"delete_message\",\"description\":\"Acknowledge and delete a received message using its receipt_handle.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name.\"},\"receipt_handle\":{\"type\":\"string\",\"description\":\"Receipt handle returned by receive_messages.\"}},\"required\":[\"queue_name\",\"receipt_handle\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":true}},{\"name\":\"peek_messages\",\"description\":\"Inspect messages in a queue (available, in_flight, delayed) without locking or consuming them.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name to inspect.\"},\"limit\":{\"type\":\"integer\",\"description\":\"Max messages to return (1-200, default 20).\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"redrive_dlq\",\"description\":\"Move messages from a dead-letter queue back to its linked source queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dlq_name\":{\"type\":\"string\",\"description\":\"Dead-letter queue name.\"},\"max_messages\":{\"type\":\"integer\",\"description\":\"Max messages to redrive (1-200, default 50).\"}},\"required\":[\"dlq_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}}]}"
+priv const MCP_TOOLS_JSON: str = "{\"tools\":[{\"name\":\"list_queues\",\"description\":\"List message queues and their message counts (available, in-flight, delayed).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"description\":\"Optional queue name prefix filter.\"}},\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"get_queue\",\"description\":\"Get configuration attributes, URL, DLQ link, and live message counts for a queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"create_queue\",\"description\":\"Create a standard or FIFO queue (append .fifo to queue_name for FIFO).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name (must end in .fifo if fifo is true).\"},\"fifo\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Create a FIFO queue.\"},\"visibility_timeout\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":43200,\"default\":30,\"description\":\"Default visibility timeout in seconds.\"},\"delay_seconds\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":900,\"default\":0,\"description\":\"Default delivery delay in seconds.\"},\"message_retention_period\":{\"type\":\"integer\",\"minimum\":60,\"maximum\":1209600,\"default\":345600,\"description\":\"Retention period in seconds.\"},\"content_based_deduplication\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Enable content-based deduplication for FIFO queues.\"},\"dead_letter_queue\":{\"type\":\"string\",\"description\":\"Optional existing DLQ name to route failed messages to.\"},\"max_receive_count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000,\"default\":5,\"description\":\"Receive attempts before moving to dead_letter_queue.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"delete_queue\",\"description\":\"Permanently delete a queue and all of its messages.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue to delete.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":false}},{\"name\":\"purge_queue\",\"description\":\"Delete all messages in a queue without deleting the queue itself.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue to purge.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":true}},{\"name\":\"send_message\",\"description\":\"Publish a message to a queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Target queue name.\"},\"body\":{\"type\":\"string\",\"description\":\"Message payload string.\"},\"delay_seconds\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":900,\"default\":0,\"description\":\"Per-message delivery delay in seconds.\"},\"message_group_id\":{\"type\":\"string\",\"description\":\"Required for FIFO queues.\"},\"message_deduplication_id\":{\"type\":\"string\",\"description\":\"Optional deduplication ID for FIFO queues.\"}},\"required\":[\"queue_name\",\"body\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}},{\"name\":\"receive_messages\",\"description\":\"Receive and lock up to 10 available messages from a queue. Returns receipt_handle values needed for delete_message.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Source queue name.\"},\"max_messages\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"default\":1,\"description\":\"Max messages to return.\"},\"visibility_timeout\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":43200,\"description\":\"Lock duration in seconds.\"},\"wait_time_seconds\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":20,\"default\":0,\"description\":\"Long-poll wait time in seconds.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}},{\"name\":\"delete_message\",\"description\":\"Acknowledge and delete a received message using its receipt_handle.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name.\"},\"receipt_handle\":{\"type\":\"string\",\"description\":\"Receipt handle returned by receive_messages.\"}},\"required\":[\"queue_name\",\"receipt_handle\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":true}},{\"name\":\"peek_messages\",\"description\":\"Inspect messages in a queue (available, in_flight, delayed) without locking or consuming them.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name to inspect.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200,\"default\":20,\"description\":\"Max messages to return.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"redrive_dlq\",\"description\":\"Move messages from a dead-letter queue back to its linked source queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dlq_name\":{\"type\":\"string\",\"description\":\"Dead-letter queue name.\"},\"max_messages\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200,\"default\":50,\"description\":\"Max messages to redrive.\"}},\"required\":[\"dlq_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}}]}"
 
 priv fn verify_mcp_auth(
     req: http.Request,
@@ -101,19 +101,25 @@ priv fn mcp_tool_result(id_raw: str, text: str, is_error: bool) -> http.Response
     mcp_jsonrpc_ok(id_raw, out.to_str() ?? "{}")
 }
 
-priv fn encode_queue_summary_json(q: smq_core.Queue, base_url: str, stats: smq_core.QueueStats, mut out: std.bytes.Bytes) {
+priv fn encode_queue_summary_json(q: smq_core.Queue, base_url: str, stats: smq_core.QueueStats, source_queue: Option<str>, mut out: std.bytes.Bytes) {
     out.push_str("{\"name\":")
     std.json.push_str(mut out, q.name)
     out.push_str(",\"url\":")
     std.json.push_str(mut out, "${base_url}/${q.name}")
     out.push_str(",\"fifo\":")
     if q.fifo_queue { out.push_str("true") } else { out.push_str("false") }
+    out.push_str(",\"content_based_deduplication\":")
+    if q.content_based_deduplication { out.push_str("true") } else { out.push_str("false") }
     out.push_str(",\"available\":${stats.available},\"in_flight\":${stats.in_flight},\"delayed\":${stats.delayed}")
     out.push_str(",\"visibility_timeout\":${q.visibility_timeout_seconds},\"delay_seconds\":${q.delay_seconds},\"message_retention_period\":${q.message_retention_period}")
     if q.dead_letter_queue_name is .Some(dlq) {
         out.push_str(",\"dead_letter_queue\":")
         std.json.push_str(mut out, dlq)
         out.push_str(",\"max_receive_count\":${q.max_receive_count}")
+    }
+    if source_queue is .Some(src) {
+        out.push_str(",\"source_queue\":")
+        std.json.push_str(mut out, src)
     }
     out.push_byte('}')
 }
@@ -130,7 +136,8 @@ priv fn encode_queues_list_json(prefix: str, base_url: str, now_ms: i64) -> str 
         } catch {
             _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
         }
-        encode_queue_summary_json(q, base_url, stats, mut out)
+        let src_q: Option<str> = try { .Some(smq_core.SmqStorage.get_source_queue_for_dlq(q.name)?) } catch { _ => .None }
+        encode_queue_summary_json(q, base_url, stats, src_q, mut out)
     }
     out.push_str("],\"count\":${queues.len()}}")
     out.to_str() ?? "{\"queues\":[],\"count\":0}"
@@ -202,8 +209,9 @@ priv fn mcp_call_tool(
         } catch {
             _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
         }
+        let src_q: Option<str> = try { .Some(smq_core.SmqStorage.get_source_queue_for_dlq(q.name)?) } catch { _ => .None }
         let out = std.bytes.Bytes.with_capacity(256u64)
-        encode_queue_summary_json(q, cfg.base_url, stats, mut out)
+        encode_queue_summary_json(q, cfg.base_url, stats, src_q, mut out)
         return mcp_tool_result(id_raw, out.to_str() ?? "{}", false)
     }
 
@@ -501,9 +509,10 @@ priv fn mcp_read_resource(id_raw: str, uri: str, cfg: ServerConfig, now_ms: i64)
         } catch {
             _ => "{\"messages\":[],\"count\":0}"
         }
+        let src_q: Option<str> = try { .Some(smq_core.SmqStorage.get_source_queue_for_dlq(q.name)?) } catch { _ => .None }
         let payload = std.bytes.Bytes.with_capacity(msgs_json.len() + 256u64)
         payload.push_str("{\"queue\":")
-        encode_queue_summary_json(q, cfg.base_url, stats, mut payload)
+        encode_queue_summary_json(q, cfg.base_url, stats, src_q, mut payload)
         payload.push_str(",\"peek\":")
         payload.push_str(msgs_json)
         payload.push_byte('}')
@@ -623,6 +632,13 @@ pub fn handle_mcp_post(
 
         if method == "resources/list" {
             return mcp_list_resources(id_raw)
+        }
+
+        if method == "resources/templates/list" {
+            return mcp_jsonrpc_ok(
+                id_raw,
+                "{\"resourceTemplates\":[{\"uriTemplate\":\"smq://queues/{queue_name}\",\"name\":\"Queue Snapshot\",\"description\":\"Attributes, live counts, and up to 50 peeked messages for a queue\",\"mimeType\":\"application/json\"}]}",
+            )
         }
 
         if method == "resources/read" {
