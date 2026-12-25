@@ -143,10 +143,32 @@ run_backend() {
 }
 
 if [[ "$TARGETS" == "all" ]]; then
-  run_backend memory   "$((PORT_BASE + 0))"
-  run_backend sqlite   "$((PORT_BASE + 1))"
-  run_backend postgres "$((PORT_BASE + 2))"
-  run_backend scylla   "$((PORT_BASE + 3))"
+  PIDS=()
+  BACKENDS=(memory sqlite postgres scylla)
+  LOG_DIR="$(mktemp -d -t smq-e2e-logs-XXXXXX)"
+  for i in "${!BACKENDS[@]}"; do
+    b="${BACKENDS[$i]}"
+    (
+      run_backend "$b" "$((PORT_BASE + i))"
+    ) >"$LOG_DIR/${b}.out" 2>&1 &
+    PIDS+=($!)
+  done
+
+  FAILED=0
+  for i in "${!BACKENDS[@]}"; do
+    b="${BACKENDS[$i]}"
+    if wait "${PIDS[$i]}"; then
+      echo "✓ E2E passed: ${b}"
+    else
+      echo "✗ E2E FAILED: ${b}" >&2
+      cat "$LOG_DIR/${b}.out" >&2 || true
+      FAILED=1
+    fi
+  done
+  rm -rf "$LOG_DIR"
+  if [[ "$FAILED" -ne 0 ]]; then
+    exit 1
+  fi
 else
   run_backend "$TARGETS" "$PORT_BASE"
 fi
