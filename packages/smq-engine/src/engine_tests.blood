@@ -1,0 +1,202 @@
+namespace smq_engine;
+
+test "engine_fifo_group_locking_and_post_delete_dedup" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, MemStorage } {
+        let engine = SmqEngine.new("http://localhost:8080")
+        defer engine.release()
+
+        let attrs: Map<str, str> = Map.new()
+        attrs.insert("FifoQueue", "true")
+        let res = execute(engine, .CreateQueue { name: "orders.fifo", attributes: attrs })?
+        let qurl = match res {
+            .CreateQueue { queue_url } => queue_url
+            _ => ""
+        }
+        assert qurl == "http://localhost:8080/orders.fifo"
+
+        // Send M1, M2 in group g1 and M3 in group g2
+        let s1 = execute(engine, .SendMessage(smq_protocol.SendMessageInput {
+            queue_url: qurl.clone(),
+            body: "M1",
+            delay_seconds: .None,
+            message_attributes: Map.new(),
+            message_group_id: .Some("g1"),
+            message_deduplication_id: .Some("d1"),
+        }))?
+        let m1_id = match s1 {
+            .SendMessage(o) => o.message_id
+            _ => ""
+        }
+
+        execute(engine, .SendMessage(smq_protocol.SendMessageInput {
+            queue_url: qurl.clone(),
+            body: "M2",
+            delay_seconds: .None,
+            message_attributes: Map.new(),
+            message_group_id: .Some("g1"),
+            message_deduplication_id: .Some("d2"),
+        }))?
+        execute(engine, .SendMessage(smq_protocol.SendMessageInput {
+            queue_url: qurl.clone(),
+            body: "M3",
+            delay_seconds: .None,
+            message_attributes: Map.new(),
+            message_group_id: .Some("g2"),
+            message_deduplication_id: .Some("d3"),
+        }))?
+
+        // Consumer A gets M1 (group g1 now locked)
+        let r1 = execute(engine, .ReceiveMessage(smq_protocol.ReceiveMessageInput {
+            queue_url: qurl.clone(),
+            max_number_of_messages: 1u32,
+            visibility_timeout: .Some(30u32),
+            wait_time_seconds: .Some(0u32),
+            attribute_names: ["All"],
+            message_attribute_names: [],
+        }))?
+        let rh1 = match r1 {
+            .ReceiveMessage { messages } => {
+                assert messages.len() == 1u64
+                assert messages[0].body == "M1"
+                messages[0].receipt_handle.clone()
+            }
+            _ => ""
+        }
+
+        // Consumer B must ONLY get M3 (g1 is locked by M1!)
+        let r2 = execute(engine, .ReceiveMessage(smq_protocol.ReceiveMessageInput {
+            queue_url: qurl.clone(),
+            max_number_of_messages: 10u32,
+            visibility_timeout: .Some(30u32),
+            wait_time_seconds: .Some(0u32),
+            attribute_names: [],
+            message_attribute_names: [],
+        }))?
+        match r2 {
+            .ReceiveMessage { messages } => {
+                assert messages.len() == 1u64
+                assert messages[0].body == "M3"
+            }
+            _ => assert false
+        }
+
+        // Delete M1, then resend d1 — must deduplicate and return original m1_id
+        execute(engine, .DeleteMessage { queue_url: qurl.clone(), receipt_handle: rh1 })?
+
+        let dup = execute(engine, .SendMessage(smq_protocol.SendMessageInput {
+            queue_url: qurl.clone(),
+            body: "M1",
+            delay_seconds: .None,
+            message_attributes: Map.new(),
+            message_group_id: .Some("g1"),
+            message_deduplication_id: .Some("d1"),
+        }))?
+        match dup {
+            .SendMessage(o) => assert o.message_id == m1_id
+            _ => assert false
+        }
+
+        // Now M2 should be receivable because M1 was deleted
+        let r3 = execute(engine, .ReceiveMessage(smq_protocol.ReceiveMessageInput {
+            queue_url: qurl.clone(),
+            max_number_of_messages: 10u32,
+            visibility_timeout: .Some(30u32),
+            wait_time_seconds: .Some(0u32),
+            attribute_names: [],
+            message_attribute_names: [],
+        }))?
+        match r3 {
+            .ReceiveMessage { messages } => {
+                assert messages.len() == 1u64
+                assert messages[0].body == "M2"
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "engine_dlq_redrive_and_cascade_delete" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, MemStorage } {
+        let engine = SmqEngine.new("http://localhost:8080")
+        defer engine.release()
+
+        let dlq_res = execute(engine, .CreateQueue { name: "jobs-dlq", attributes: Map.new() })?
+        let dlq_url = match dlq_res {
+            .CreateQueue { queue_url } => queue_url
+            _ => ""
+        }
+
+        let main_attrs: Map<str, str> = Map.new()
+        main_attrs.insert("RedrivePolicy", "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:123456789012:jobs-dlq\",\"maxReceiveCount\":2}")
+        let main_res = execute(engine, .CreateQueue { name: "jobs", attributes: main_attrs })?
+        let main_url = match main_res {
+            .CreateQueue { queue_url } => queue_url
+            _ => ""
+        }
+
+        execute(engine, .SendMessage(smq_protocol.SendMessageInput {
+            queue_url: main_url.clone(),
+            body: "poison",
+            delay_seconds: .None,
+            message_attributes: Map.new(),
+            message_group_id: .None,
+            message_deduplication_id: .None,
+        }))?
+
+        // Receive twice with visibility 1s, advancing virtual clock
+        for _ in 0u64..2u64 {
+            let r = execute(engine, .ReceiveMessage(smq_protocol.ReceiveMessageInput {
+                queue_url: main_url.clone(),
+                max_number_of_messages: 1u32,
+                visibility_timeout: .Some(1u32),
+                wait_time_seconds: .Some(0u32),
+                attribute_names: [],
+                message_attribute_names: [],
+            }))?
+            match r {
+                .ReceiveMessage { messages } => assert messages.len() == 1u64
+                _ => assert false
+            }
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 2000000000 })
+        }
+
+        // 3rd receive triggers move to DLQ
+        let r3 = execute(engine, .ReceiveMessage(smq_protocol.ReceiveMessageInput {
+            queue_url: main_url.clone(),
+            max_number_of_messages: 1u32,
+            visibility_timeout: .Some(1u32),
+            wait_time_seconds: .Some(0u32),
+            attribute_names: [],
+            message_attribute_names: [],
+        }))?
+        match r3 {
+            .ReceiveMessage { messages } => assert messages.len() == 0u64
+            _ => assert false
+        }
+
+        // Message is now in DLQ
+        let dlq_r = execute(engine, .ReceiveMessage(smq_protocol.ReceiveMessageInput {
+            queue_url: dlq_url.clone(),
+            max_number_of_messages: 1u32,
+            visibility_timeout: .Some(10u32),
+            wait_time_seconds: .Some(0u32),
+            attribute_names: [],
+            message_attribute_names: [],
+        }))?
+        match dlq_r {
+            .ReceiveMessage { messages } => {
+                assert messages.len() == 1u64
+                assert messages[0].body == "poison"
+            }
+            _ => assert false
+        }
+
+        // Deleting main queue cascades to DLQ
+        execute(engine, .DeleteQueue { queue_url: main_url })?
+        let listed = execute(engine, .ListQueues { prefix: "" })?
+        match listed {
+            .ListQueues { queue_urls } => assert queue_urls.is_empty()
+            _ => assert false
+        }
+    }
+}

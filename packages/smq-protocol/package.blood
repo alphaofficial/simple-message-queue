@@ -1,0 +1,7 @@
+Package {
+    name: "smq_protocol"
+    caps: []
+    deps: [
+        Dep { name: "smq_core" }
+    ]
+}

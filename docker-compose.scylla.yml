@@ -1,0 +1,67 @@
+services:
+  scylla:
+    image: scylladb/scylla:6.2
+    container_name: smq-scylla
+    restart: unless-stopped
+    command:
+      - --smp=1
+      - --memory=750M
+      - --overprovisioned=1
+      - --alternator-port=8000
+      - --alternator-write-isolation=always_use_lwt
+    ports:
+      - "8000:8000"
+    volumes:
+      - scylla_data:/var/lib/scylla
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - smq-network
+
+  simple-message-queue:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: simple-message-queue
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - STORAGE_ADAPTER=scylla
+      - SCYLLA_ENDPOINT=http://scylla:8000
+      - SCYLLA_TABLE_PREFIX=smq_
+      - BASE_URL=http://localhost:8080
+      - ADMIN_USERNAME=root
+      - ADMIN_PASSWORD=password
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--no-verbose",
+          "--tries=1",
+          "--spider",
+          "http://localhost:8080/health",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      scylla:
+        condition: service_healthy
+    networks:
+      - smq-network
+
+volumes:
+  scylla_data:
+    driver: local
+
+networks:
+  smq-network:
+    driver: bridge

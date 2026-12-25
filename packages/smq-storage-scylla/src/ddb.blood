@@ -1,0 +1,227 @@
+namespace smq_storage_scylla;
+
+pub struct ScyllaOptions {
+    pub endpoint: str
+    pub access_key: str
+    pub secret_key: str
+    pub aws_region: str
+    pub table_prefix: str
+}
+
+pub fn default_scylla_options(endpoint: str) -> ScyllaOptions {
+    ScyllaOptions {
+        endpoint: endpoint.clone(),
+        access_key: "",
+        secret_key: "",
+        aws_region: "us-east-1",
+        table_prefix: "smq_",
+    }
+}
+
+priv fn pad2(v: u64) -> str {
+    if v < 10u64 { "0${v}" } else { "${v}" }
+}
+
+priv fn pad4(v: i32) -> str {
+    if v < 10 { "000${v}" }
+    else if v < 100 { "00${v}" }
+    else if v < 1000 { "0${v}" }
+    else { "${v}" }
+}
+
+pub fn format_amz_timestamps(now_ms: i64) -> (str, str) {
+    let ts = std.time.Timestamp { ns: now_ms * 1000000 }
+    let dt = std.time.at_offset(ts, 0)
+    let y = pad4(dt.date.year)
+    let mo = pad2(dt.date.month.to_u64())
+    let d = pad2(dt.date.day.to_u64())
+    let h = pad2(dt.time.hour.to_u64())
+    let mi = pad2(dt.time.minute.to_u64())
+    let s = pad2(dt.time.second.to_u64())
+    let date_stamp = "${y}${mo}${d}"
+    let amz_date = "${date_stamp}T${h}${mi}${s}Z"
+    (date_stamp, amz_date)
+}
+
+pub fn extract_host_from_endpoint(endpoint: str) -> str {
+    let stripped = if endpoint.starts_with("https://") {
+        endpoint[8..endpoint.len()].clone()
+    } else if endpoint.starts_with("http://") {
+        endpoint[7..endpoint.len()].clone()
+    } else {
+        endpoint.clone()
+    }
+    let slash = try { stripped.find("/")? } catch { NotFound => stripped.len() }
+    stripped[0..slash].clone()
+}
+
+pub struct DdbReply {
+    pub status: u16
+    pub body: Vec<u8>
+}
+
+pub fn ddb_is_conditional_failed(reply: DdbReply) -> bool {
+    if reply.status != 400u16 { return false }
+    let s = std.text.from_utf8_slice(reply.body.view_of()) ?? ""
+    s.contains("ConditionalCheckFailedException")
+}
+
+pub fn ddb_is_resource_in_use(reply: DdbReply) -> bool {
+    if reply.status != 400u16 { return false }
+    let s = std.text.from_utf8_slice(reply.body.view_of()) ?? ""
+    s.contains("ResourceInUseException")
+}
+
+pub fn ddb_error_message(reply: DdbReply) -> str {
+    let s = std.text.from_utf8_slice(reply.body.view_of()) ?? ""
+    if s.is_empty() { "Alternator HTTP ${reply.status}" } else { s }
+}
+
+pub fn ddb_call(
+    opts: ScyllaOptions,
+    action: str,
+    payload: str,
+) -> DdbReply needs { http.Client, std.sys.Clock } fails { smq_core.StorageError } {
+    let target = "DynamoDB_20120810.${action}"
+    let host = extract_host_from_endpoint(opts.endpoint)
+    let body_bytes = std.bytes.of_str(payload)
+
+    let req0 = http.ClientRequest.post(opts.endpoint)
+        .with_bytes_body(body_bytes.clone())
+    let req1 = try {
+        req0
+            .with_header("Content-Type", "application/x-amz-json-1.0")?
+            .with_header("X-Amz-Target", target.clone())?
+            .with_header("Host", host.clone())?
+    } catch {
+        _ => fail .Backend { detail: "Invalid Alternator request header" }
+    }
+
+    let req = if !opts.access_key.is_empty() && !opts.secret_key.is_empty() {
+        let now_ms = std.sys.Clock.wall().ns / 1000000
+        let (date_stamp, amz_date) = format_amz_timestamps(now_ms)
+        let hdrs: Map<str, str> = Map.new()
+        hdrs.insert("content-type", "application/x-amz-json-1.0")
+        hdrs.insert("host", host)
+        hdrs.insert("x-amz-date", amz_date.clone())
+        hdrs.insert("x-amz-target", target)
+
+        let sig_in = smq_core.SigV4Data {
+            access_key_id: opts.access_key.clone(),
+            date: date_stamp.clone(),
+            aws_region: opts.aws_region.clone(),
+            service: "dynamodb",
+            signed_headers: "content-type;host;x-amz-date;x-amz-target",
+            signature: "",
+            timestamp: amz_date.clone(),
+        }
+        let sig_hex = smq_core.calculate_sigv4_signature(
+            "POST",
+            "/",
+            "",
+            hdrs,
+            body_bytes.view_of(),
+            opts.secret_key,
+            sig_in,
+        )
+        let auth = "AWS4-HMAC-SHA256 Credential=${opts.access_key}/${date_stamp}/${opts.aws_region}/dynamodb/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-target, Signature=${sig_hex}"
+        try {
+            req1
+                .with_header("X-Amz-Date", amz_date)?
+                .with_header("Authorization", auth)?
+        } catch {
+            _ => fail .Backend { detail: "Invalid SigV4 header" }
+        }
+    } else {
+        req1
+    }
+
+    let resp = try {
+        http.Client.execute(req)?
+    } catch {
+        e => fail .Backend { detail: "Alternator request failed: ${e.describe()}" }
+    }
+
+    DdbReply { status: resp.status, body: resp.body }
+}
+
+// --- DynamoDB AttributeValue JSON builders & readers ---
+
+pub fn push_av_s(mut out: std.bytes.Bytes, key: str, val: str, first: bool) {
+    if !first { out.push_byte(',') }
+    std.json.push_str(mut out, key)
+    out.push_str(":{\"S\":")
+    std.json.push_str(mut out, val)
+    out.push_byte('}')
+}
+
+pub fn push_av_n(mut out: std.bytes.Bytes, key: str, val: i64, first: bool) {
+    if !first { out.push_byte(',') }
+    std.json.push_str(mut out, key)
+    out.push_str(":{\"N\":\"")
+    out.push_i64(val)
+    out.push_str("\"}")
+}
+
+pub fn push_av_bool(mut out: std.bytes.Bytes, key: str, val: bool, first: bool) {
+    if !first { out.push_byte(',') }
+    std.json.push_str(mut out, key)
+    out.push_str(if val { ":{\"BOOL\":true}" } else { ":{\"BOOL\":false}" })
+}
+
+pub fn av_str(item: std.json.Cursor, key: str) -> str {
+    try {
+        if item.opt_field(key)? is .Some(fc) {
+            fc.str_or("S", "")?
+        } else {
+            ""
+        }
+    } catch {
+        std.json.Bad { .. } => ""
+    }
+}
+
+pub fn av_opt_str(item: std.json.Cursor, key: str) -> Option<str> {
+    let s = av_str(item, key)
+    if s.is_empty() { .None } else { .Some(s) }
+}
+
+pub fn av_i64(item: std.json.Cursor, key: str) -> i64 {
+    let s = try {
+        if item.opt_field(key)? is .Some(fc) {
+            fc.str_or("N", "")?
+        } else {
+            ""
+        }
+    } catch {
+        std.json.Bad { .. } => ""
+    }
+    if s.is_empty() { return 0 }
+    try { std.num.parse_i64(s)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+}
+
+pub fn av_opt_i64(item: std.json.Cursor, key: str) -> Option<i64> {
+    let s = try {
+        if item.opt_field(key)? is .Some(fc) {
+            fc.str_or("N", "")?
+        } else {
+            ""
+        }
+    } catch {
+        std.json.Bad { .. } => ""
+    }
+    if s.is_empty() { return .None }
+    try { .Some(std.num.parse_i64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+pub fn av_bool(item: std.json.Cursor, key: str) -> bool {
+    try {
+        if item.opt_field(key)? is .Some(fc) {
+            fc.bool_or("BOOL", false)?
+        } else {
+            false
+        }
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}

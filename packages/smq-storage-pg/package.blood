@@ -1,0 +1,10 @@
+Package {
+    name: "smq_storage_pg"
+    caps: [.Clock, .Fs, .Net, .Random]
+    deps: [
+        Dep { name: "smq_core" }
+        Dep { name: "smq_protocol" }
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "pool", source: .Blood }
+    ]
+}

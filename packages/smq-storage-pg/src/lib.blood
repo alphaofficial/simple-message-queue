@@ -1,0 +1,1122 @@
+namespace smq_storage_pg;
+
+priv fn map_pg_err(e: pg.Error) -> smq_core.StorageError {
+    smq_core.StorageError.Backend { detail: std.text.show(e) }
+}
+
+priv fn cell_str(cell: Option<Vec<u8>>) -> str {
+    match cell {
+        .Some(bs) => std.text.from_utf8(bs) ?? ""
+        .None => ""
+    }
+}
+
+priv fn cell_opt_str(cell: Option<Vec<u8>>) -> Option<str> {
+    match cell {
+        .Some(bs) => {
+            let s = std.text.from_utf8(bs) ?? ""
+            if s.is_empty() { .None } else { .Some(s) }
+        }
+        .None => .None
+    }
+}
+
+priv fn cell_i64(cell: Option<Vec<u8>>) -> i64 {
+    let s = cell_str(cell)
+    if s.is_empty() { return 0 }
+    try { std.num.parse_i64(s)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+}
+
+priv fn cell_opt_i64(cell: Option<Vec<u8>>) -> Option<i64> {
+    match cell {
+        .Some(bs) => {
+            let s = std.text.from_utf8(bs) ?? ""
+            if s.is_empty() { return .None }
+            try { .Some(std.num.parse_i64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+        }
+        .None => .None
+    }
+}
+
+priv fn cell_bool(cell: Option<Vec<u8>>) -> bool {
+    let s = cell_str(cell)
+    s == "t" || s == "true" || s == "1"
+}
+
+priv fn pt(s: str) -> pg.Param {
+    pg.Param.text(s)
+}
+
+priv fn popt(opt: Option<str>) -> pg.Param {
+    if opt is .Some(s) && !s.is_empty() {
+        pg.Param.text(s)
+    } else {
+        pg.Param.null()
+    }
+}
+
+priv fn pi(n: i64) -> pg.Param {
+    pg.Param.text("$n")
+}
+
+priv fn popt_i(opt: Option<i64>) -> pg.Param {
+    if opt is .Some(n) { pg.Param.text("$n") } else { pg.Param.null() }
+}
+
+priv fn pb(b: bool) -> pg.Param {
+    pg.Param.text(if b { "true" } else { "false" })
+}
+
+priv fn new_uuid() -> str needs { std.sys.Random } {
+    try {
+        std.Uuid.v4()?.text()
+    } catch {
+        std.os.Errno { .. } => "00000000-0000-4000-8000-000000000000"
+    }
+}
+
+priv fn encode_attrs(m: Map<str, str>) -> str {
+    let b = std.bytes.Bytes.with_capacity(64u64)
+    smq_protocol.encode_str_map_json(m, mut b)
+    b.to_str() ?? "{}"
+}
+
+priv fn encode_msg_attrs(m: Map<str, smq_core.MessageAttribute>) -> str {
+    let b = std.bytes.Bytes.with_capacity(64u64)
+    smq_protocol.encode_message_attributes_json(m, mut b)
+    b.to_str() ?? "{}"
+}
+
+priv fn decode_queue_row(row: Vec<Option<Vec<u8>>>) -> smq_core.Queue {
+    smq_core.Queue {
+        name: cell_str(row[0].clone()),
+        url: cell_str(row[1].clone()),
+        attributes: smq_protocol.decode_str_map_str(cell_str(row[2].clone())),
+        visibility_timeout_seconds: cell_i64(row[3].clone()).to_u32(),
+        message_retention_period: cell_i64(row[4].clone()).to_u32(),
+        max_receive_count: cell_i64(row[5].clone()).to_u32(),
+        delay_seconds: cell_i64(row[6].clone()).to_u32(),
+        receive_message_wait_time_seconds: cell_i64(row[7].clone()).to_u32(),
+        dead_letter_queue_name: cell_opt_str(row[8].clone()),
+        redrive_policy: cell_opt_str(row[9].clone()),
+        created_at_ms: cell_i64(row[10].clone()),
+        last_modified_at_ms: cell_i64(row[11].clone()),
+        fifo_queue: cell_bool(row[12].clone()),
+        content_based_deduplication: cell_bool(row[13].clone()),
+        deduplication_scope: cell_str(row[14].clone()),
+        fifo_throughput_limit: cell_str(row[15].clone()),
+    }
+}
+
+priv fn decode_message_row(row: Vec<Option<Vec<u8>>>) -> smq_core.Message {
+    smq_core.Message {
+        id: cell_str(row[0].clone()),
+        queue_name: cell_str(row[1].clone()),
+        body: cell_str(row[2].clone()),
+        attributes: smq_protocol.decode_str_map_str(cell_str(row[3].clone())),
+        message_attributes: smq_protocol.decode_message_attributes_str(cell_str(row[4].clone())),
+        receipt_handle: cell_str(row[5].clone()),
+        receive_count: cell_i64(row[6].clone()).to_u32(),
+        max_receive_count: cell_i64(row[7].clone()).to_u32(),
+        created_at_ms: cell_i64(row[8].clone()),
+        available_at_ms: cell_i64(row[9].clone()),
+        visible_at_ms: cell_i64(row[10].clone()),
+        delay_seconds: cell_i64(row[11].clone()).to_u32(),
+        md5_of_body: cell_str(row[12].clone()),
+        md5_of_attributes: cell_str(row[13].clone()),
+        message_group_id: cell_opt_str(row[14].clone()),
+        message_deduplication_id: cell_opt_str(row[15].clone()),
+        sequence_number: cell_opt_str(row[16].clone()),
+        deduplication_hash: cell_opt_str(row[17].clone()),
+    }
+}
+
+pub struct PgConnectOptions {
+    pub database_url: str
+    pub host: str
+    pub port: u16
+    pub user: str
+    pub password: str
+    pub database: str
+    pub schema: str
+}
+
+priv fn build_pg_config(opts: PgConnectOptions) -> pg.Config fails { smq_core.StorageError } {
+    if !opts.database_url.is_empty() {
+        try {
+            pg.Config.from_url(opts.database_url)?
+        } catch {
+            e => fail map_pg_err(e)
+        }
+    } else {
+        pg.Config {
+            host: opts.host.clone(),
+            port: opts.port,
+            user: opts.user.clone(),
+            password: opts.password.clone(),
+            database: opts.database.clone(),
+            sslmode: .Disable,
+            prepare: .Auto,
+        }
+    }
+}
+
+priv fn init_pg_schema(mut conn: pg.Conn, qschema: str) -> () needs { std.sys.Net, std.sys.Poll } fails { smq_core.StorageError } {
+    let stmts: Vec<str> = [
+        "CREATE SCHEMA IF NOT EXISTS ${qschema}",
+        """
+        CREATE TABLE IF NOT EXISTS ${qschema}.queues (
+            name TEXT PRIMARY KEY,
+            url TEXT NOT NULL,
+            attributes TEXT NOT NULL DEFAULT '{}',
+            visibility_timeout_seconds INTEGER NOT NULL DEFAULT 30,
+            message_retention_period INTEGER NOT NULL DEFAULT 1209600,
+            max_receive_count INTEGER NOT NULL DEFAULT 0,
+            delay_seconds INTEGER NOT NULL DEFAULT 0,
+            receive_message_wait_time_seconds INTEGER NOT NULL DEFAULT 0,
+            dead_letter_queue_name TEXT,
+            redrive_policy TEXT,
+            created_at_ms BIGINT NOT NULL,
+            last_modified_at_ms BIGINT NOT NULL,
+            fifo_queue BOOLEAN NOT NULL DEFAULT FALSE,
+            content_based_deduplication BOOLEAN NOT NULL DEFAULT FALSE,
+            deduplication_scope TEXT NOT NULL DEFAULT 'queue',
+            fifo_throughput_limit TEXT NOT NULL DEFAULT 'perQueue'
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS ${qschema}.messages (
+            id TEXT PRIMARY KEY,
+            queue_name TEXT NOT NULL,
+            body TEXT NOT NULL,
+            attributes TEXT NOT NULL DEFAULT '{}',
+            message_attributes TEXT NOT NULL DEFAULT '{}',
+            receipt_handle TEXT NOT NULL,
+            receive_count INTEGER NOT NULL DEFAULT 0,
+            max_receive_count INTEGER NOT NULL DEFAULT 0,
+            created_at_ms BIGINT NOT NULL,
+            available_at_ms BIGINT NOT NULL,
+            visible_at_ms BIGINT NOT NULL,
+            delay_seconds INTEGER NOT NULL DEFAULT 0,
+            md5_of_body TEXT NOT NULL,
+            md5_of_attributes TEXT NOT NULL DEFAULT '',
+            message_group_id TEXT,
+            message_deduplication_id TEXT,
+            sequence_number TEXT,
+            deduplication_hash TEXT,
+            FOREIGN KEY (queue_name) REFERENCES ${qschema}.queues(name) ON DELETE CASCADE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS ${qschema}.deduplication_log (
+            queue_name TEXT NOT NULL,
+            dedup_hash TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            sequence_number TEXT,
+            expires_at_ms BIGINT NOT NULL,
+            PRIMARY KEY (queue_name, dedup_hash),
+            FOREIGN KEY (queue_name) REFERENCES ${qschema}.queues(name) ON DELETE CASCADE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS ${qschema}.access_keys (
+            access_key_id TEXT PRIMARY KEY,
+            secret_access_key TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at_ms BIGINT NOT NULL,
+            last_used_at_ms BIGINT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_smq_msg_std_ready ON ${qschema}.messages(queue_name, visible_at_ms, created_at_ms)",
+        "CREATE INDEX IF NOT EXISTS idx_smq_msg_fifo_ready ON ${qschema}.messages(queue_name, message_group_id, sequence_number)",
+        "CREATE INDEX IF NOT EXISTS idx_smq_msg_receipt ON ${qschema}.messages(queue_name, receipt_handle)",
+        "CREATE INDEX IF NOT EXISTS idx_smq_msg_dlq ON ${qschema}.messages(queue_name, receive_count)",
+        "CREATE INDEX IF NOT EXISTS idx_smq_dedup_exp ON ${qschema}.deduplication_log(expires_at_ms)",
+        "CREATE INDEX IF NOT EXISTS idx_smq_access_key_active ON ${qschema}.access_keys(active)",
+    ]
+
+    for i in 0u64..stmts.len() {
+        try {
+            conn.simple_query(stmts[i])?
+        } catch {
+            e => fail map_pg_err(e)
+        }
+    }
+}
+
+priv linear struct PgState {
+    conn: pg.Conn
+    qschema: str
+}
+
+priv fn open_pg_shared(opts: PgConnectOptions) -> std.sync.Shared<std.sync.Mutex<PgState>> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { smq_core.StorageError } {
+    let cfg = build_pg_config(opts)?
+    let schema_name = if opts.schema.is_empty() { "smq" } else { opts.schema.clone() }
+    let qschema = try { pg.quote_ident(schema_name)? } catch { e => fail map_pg_err(e) }
+    let conn = try { pg.connect(cfg)? } catch { e => fail map_pg_err(e) }
+    try {
+        init_pg_schema(mut conn, qschema)?
+    } catch {
+        e => {
+            conn.close()
+            fail e
+        }
+    }
+    std.sync.Shared.new_mutex(PgState { conn, qschema })
+}
+
+priv fn close_pg_shared(move s: std.sync.Shared<std.sync.Mutex<PgState>>) needs { std.sys.Net, std.sys.Poll } {
+    std.sync.Shared.release_mutex_with(move s) { move st =>
+        let PgState { conn, qschema: _ } = st
+        conn.close()
+    }
+}
+
+priv fn insert_one_pg_message(
+    mut conn: pg.Conn,
+    qschema: str,
+    msg: smq_core.Message,
+    dedup_window_ms: i64,
+) -> smq_core.SendOutcome needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    if msg.deduplication_hash is .Some(dh) && !dh.is_empty() {
+        let existing = conn.query(
+            "SELECT message_id, sequence_number, expires_at_ms FROM ${qschema}.deduplication_log WHERE queue_name = $1 AND dedup_hash = $2",
+            [pt(msg.queue_name), pt(dh)],
+            0u64,
+            .None,
+        )?
+        if !existing.rows.is_empty() {
+            let r = existing.rows[0].clone()
+            let exp = cell_i64(r[2].clone())
+            if exp > msg.created_at_ms {
+                return .Deduplicated {
+                    message_id: cell_str(r[0].clone()),
+                    sequence_number: cell_opt_str(r[1].clone()),
+                }
+            }
+            conn.exec(
+                "DELETE FROM ${qschema}.deduplication_log WHERE queue_name = $1 AND dedup_hash = $2",
+                [pt(msg.queue_name), pt(dh)],
+                0u64,
+                .None,
+            )?
+        }
+        conn.exec(
+            "INSERT INTO ${qschema}.deduplication_log (queue_name, dedup_hash, message_id, sequence_number, expires_at_ms) VALUES ($1, $2, $3, $4, $5)",
+            [
+                pt(msg.queue_name),
+                pt(dh),
+                pt(msg.id),
+                popt(msg.sequence_number.clone()),
+                pi(msg.created_at_ms + dedup_window_ms),
+            ],
+            0u64,
+            .None,
+        )?
+    }
+
+    conn.exec(
+        """
+        INSERT INTO ${qschema}.messages (
+            id, queue_name, body, attributes, message_attributes, receipt_handle,
+            receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
+            delay_seconds, md5_of_body, md5_of_attributes,
+            message_group_id, message_deduplication_id, sequence_number, deduplication_hash
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+        """,
+        [
+            pt(msg.id),
+            pt(msg.queue_name),
+            pt(msg.body),
+            pt(encode_attrs(msg.attributes)),
+            pt(encode_msg_attrs(msg.message_attributes)),
+            pt(msg.receipt_handle),
+            pi(msg.receive_count.to_i64()),
+            pi(msg.max_receive_count.to_i64()),
+            pi(msg.created_at_ms),
+            pi(msg.available_at_ms),
+            pi(msg.visible_at_ms),
+            pi(msg.delay_seconds.to_i64()),
+            pt(msg.md5_of_body),
+            pt(msg.md5_of_attributes),
+            popt(msg.message_group_id.clone()),
+            popt(msg.message_deduplication_id.clone()),
+            popt(msg.sequence_number.clone()),
+            popt(msg.deduplication_hash.clone()),
+        ],
+        0u64,
+        .None,
+    )?
+    .Inserted
+}
+
+pub layer PostgresStorage(opts: PgConnectOptions): smq_core.SmqStorage needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { smq_core.StorageError } {
+    let pg_shared: std.sync.Shared<std.sync.Mutex<PgState>> = open_pg_shared(opts)?
+    defer close_pg_shared(move pg_shared)
+
+    fn create_queue(queue: smq_core.Queue) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.exec(
+                    """
+                    INSERT INTO ${qs}.queues (
+                        name, url, attributes, visibility_timeout_seconds, message_retention_period,
+                        max_receive_count, delay_seconds, receive_message_wait_time_seconds,
+                        dead_letter_queue_name, redrive_policy, created_at_ms, last_modified_at_ms,
+                        fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                    """,
+                    [
+                        pt(queue.name),
+                        pt(queue.url),
+                        pt(encode_attrs(queue.attributes)),
+                        pi(queue.visibility_timeout_seconds.to_i64()),
+                        pi(queue.message_retention_period.to_i64()),
+                        pi(queue.max_receive_count.to_i64()),
+                        pi(queue.delay_seconds.to_i64()),
+                        pi(queue.receive_message_wait_time_seconds.to_i64()),
+                        popt(queue.dead_letter_queue_name.clone()),
+                        popt(queue.redrive_policy.clone()),
+                        pi(queue.created_at_ms),
+                        pi(queue.last_modified_at_ms),
+                        pb(queue.fifo_queue),
+                        pb(queue.content_based_deduplication),
+                        pt(queue.deduplication_scope),
+                        pt(queue.fifo_throughput_limit),
+                    ],
+                    0u64,
+                    .None,
+                )?
+                ()
+            } catch {
+                e => fail map_pg_err(e)
+            }
+        }
+    }
+
+    fn delete_queue(queue_name: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.simple_query("BEGIN")?
+                let rs = st.conn.query(
+                    "SELECT dead_letter_queue_name FROM ${qs}.queues WHERE name = $1",
+                    [pt(queue_name)],
+                    0u64,
+                    .None,
+                )?
+                let dlq: Option<str> = if !rs.rows.is_empty() {
+                    cell_opt_str(rs.rows[0][0].clone())
+                } else {
+                    .None
+                }
+                st.conn.exec("DELETE FROM ${qs}.queues WHERE name = $1", [pt(queue_name)], 0u64, .None)?
+                if dlq is .Some(dlq_name) && !dlq_name.is_empty() {
+                    st.conn.exec("DELETE FROM ${qs}.queues WHERE name = $1", [pt(dlq_name)], 0u64, .None)?
+                }
+                st.conn.simple_query("COMMIT")?
+                ()
+            } catch {
+                e => {
+                    let _ = try { st.conn.simple_query("ROLLBACK")?; true } catch { _ => false }
+                    fail map_pg_err(e)
+                }
+            }
+        }
+    }
+
+    fn get_queue(queue_name: str) -> Option<smq_core.Queue> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let rs = try {
+                st.conn.query(
+                    """
+                    SELECT name, url, attributes, visibility_timeout_seconds, message_retention_period,
+                           max_receive_count, delay_seconds, receive_message_wait_time_seconds,
+                           dead_letter_queue_name, redrive_policy, created_at_ms, last_modified_at_ms,
+                           fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit
+                    FROM ${qs}.queues WHERE name = $1
+                    """,
+                    [pt(queue_name)],
+                    0u64,
+                    .None,
+                )?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            if rs.rows.is_empty() { .None } else { .Some(decode_queue_row(rs.rows[0].clone())) }
+        }
+    }
+
+    fn list_queues(prefix: str) -> Vec<smq_core.Queue> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let rs = try {
+                if prefix.is_empty() {
+                    st.conn.query(
+                        """
+                        SELECT name, url, attributes, visibility_timeout_seconds, message_retention_period,
+                               max_receive_count, delay_seconds, receive_message_wait_time_seconds,
+                               dead_letter_queue_name, redrive_policy, created_at_ms, last_modified_at_ms,
+                               fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit
+                        FROM ${qs}.queues ORDER BY name ASC
+                        """,
+                        [],
+                        0u64,
+                        .None,
+                    )?
+                } else {
+                    st.conn.query(
+                        """
+                        SELECT name, url, attributes, visibility_timeout_seconds, message_retention_period,
+                               max_receive_count, delay_seconds, receive_message_wait_time_seconds,
+                               dead_letter_queue_name, redrive_policy, created_at_ms, last_modified_at_ms,
+                               fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit
+                        FROM ${qs}.queues WHERE name LIKE $1 ORDER BY name ASC
+                        """,
+                        [pt("${prefix}%")],
+                        0u64,
+                        .None,
+                    )?
+                }
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            let out: Vec<smq_core.Queue> = []
+            for i in 0u64..rs.rows.len() {
+                out.push(decode_queue_row(rs.rows[i].clone()))
+            }
+            out
+        }
+    }
+
+    fn update_queue_attributes(queue: smq_core.Queue) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.exec(
+                    """
+                    UPDATE ${qs}.queues SET
+                        attributes = $1, visibility_timeout_seconds = $2, message_retention_period = $3,
+                        max_receive_count = $4, delay_seconds = $5, receive_message_wait_time_seconds = $6,
+                        dead_letter_queue_name = $7, redrive_policy = $8, last_modified_at_ms = $9,
+                        content_based_deduplication = $10, deduplication_scope = $11, fifo_throughput_limit = $12
+                    WHERE name = $13
+                    """,
+                    [
+                        pt(encode_attrs(queue.attributes)),
+                        pi(queue.visibility_timeout_seconds.to_i64()),
+                        pi(queue.message_retention_period.to_i64()),
+                        pi(queue.max_receive_count.to_i64()),
+                        pi(queue.delay_seconds.to_i64()),
+                        pi(queue.receive_message_wait_time_seconds.to_i64()),
+                        popt(queue.dead_letter_queue_name.clone()),
+                        popt(queue.redrive_policy.clone()),
+                        pi(queue.last_modified_at_ms),
+                        pb(queue.content_based_deduplication),
+                        pt(queue.deduplication_scope),
+                        pt(queue.fifo_throughput_limit),
+                        pt(queue.name),
+                    ],
+                    0u64,
+                    .None,
+                )?
+                ()
+            } catch {
+                e => fail map_pg_err(e)
+            }
+        }
+    }
+
+    fn get_queue_stats(queue_name: str, now_ms: i64) -> smq_core.QueueStats fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let rs = try {
+                st.conn.query(
+                    """
+                    SELECT
+                        COALESCE(COUNT(*) FILTER (WHERE available_at_ms <= $1 AND visible_at_ms <= $1), 0),
+                        COALESCE(COUNT(*) FILTER (WHERE available_at_ms <= $1 AND visible_at_ms > $1), 0),
+                        COALESCE(COUNT(*) FILTER (WHERE available_at_ms > $1), 0)
+                    FROM ${qs}.messages WHERE queue_name = $2
+                    """,
+                    [pi(now_ms), pt(queue_name)],
+                    0u64,
+                    .None,
+                )?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            if !rs.rows.is_empty() {
+                smq_core.QueueStats {
+                    available: cell_i64(rs.rows[0][0].clone()).to_u64(),
+                    in_flight: cell_i64(rs.rows[0][1].clone()).to_u64(),
+                    delayed: cell_i64(rs.rows[0][2].clone()).to_u64(),
+                }
+            } else {
+                smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
+            }
+        }
+    }
+
+    fn send_message(msg: smq_core.Message, dedup_window_ms: i64) -> smq_core.SendOutcome fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.simple_query("BEGIN")?
+                let out = insert_one_pg_message(mut st.conn, qs, msg.clone(), dedup_window_ms)?
+                st.conn.simple_query("COMMIT")?
+                out
+            } catch {
+                e => {
+                    let _ = try { st.conn.simple_query("ROLLBACK")?; true } catch { _ => false }
+                    fail map_pg_err(e)
+                }
+            }
+        }
+    }
+
+    fn send_message_batch(msgs: Vec<smq_core.Message>, dedup_window_ms: i64) -> Vec<smq_core.SendOutcome> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.simple_query("BEGIN")?
+                let out: Vec<smq_core.SendOutcome> = []
+                for i in 0u64..msgs.len() {
+                    out.push(insert_one_pg_message(mut st.conn, qs.clone(), msgs[i].clone(), dedup_window_ms)?)
+                }
+                st.conn.simple_query("COMMIT")?
+                out
+            } catch {
+                e => {
+                    let _ = try { st.conn.simple_query("ROLLBACK")?; true } catch { _ => false }
+                    fail map_pg_err(e)
+                }
+            }
+        }
+    }
+
+    fn receive_messages(req: smq_core.ReceiveQuery) -> Vec<smq_core.Message> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.simple_query("BEGIN")?
+                if req.max_receive_count > 0u32 {
+                    if req.dlq_name is .Some(dlq) && !dlq.is_empty() {
+                        let dlq_exists = st.conn.query("SELECT 1 FROM ${qs}.queues WHERE name = $1", [pt(dlq)], 0u64, .None)?
+                        if !dlq_exists.rows.is_empty() {
+                            let dlq_rows = st.conn.query(
+                                """
+                                SELECT id, queue_name, body, attributes, message_attributes, receipt_handle,
+                                       receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
+                                       delay_seconds, md5_of_body, md5_of_attributes,
+                                       message_group_id, message_deduplication_id, sequence_number, deduplication_hash
+                                FROM ${qs}.messages
+                                WHERE queue_name = $1 AND visible_at_ms <= $2 AND receive_count >= $3
+                                FOR UPDATE SKIP LOCKED
+                                """,
+                                [pt(req.queue_name), pi(req.now_ms), pi(req.max_receive_count.to_i64())],
+                                0u64,
+                                .None,
+                            )?
+                            for i in 0u64..dlq_rows.rows.len() {
+                                let m = decode_message_row(dlq_rows.rows[i].clone())
+                                st.conn.exec("DELETE FROM ${qs}.messages WHERE id = $1", [pt(m.id)], 0u64, .None)?
+                                m.id = new_uuid()
+                                m.queue_name = dlq.clone()
+                                m.receipt_handle = new_uuid()
+                                m.receive_count = 0u32
+                                m.max_receive_count = 0u32
+                                m.visible_at_ms = req.now_ms
+                                m.available_at_ms = req.now_ms
+                                m.deduplication_hash = .None
+                                insert_one_pg_message(mut st.conn, qs.clone(), m, 0)?
+                            }
+                        }
+                    }
+                }
+
+                let new_vis = req.now_ms + req.visibility_timeout_ms
+                let cte = if req.is_fifo {
+                    """
+                    WITH candidates AS (
+                        SELECT m.id FROM ${qs}.messages m
+                        WHERE m.queue_name = $1 AND m.visible_at_ms <= $2
+                          AND ($3 = 0 OR m.receive_count < $3)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM ${qs}.messages m2
+                              WHERE m2.queue_name = m.queue_name
+                                AND m2.message_group_id = m.message_group_id
+                                AND m2.available_at_ms <= $2
+                                AND m2.visible_at_ms > $2
+                          )
+                        ORDER BY m.message_group_id ASC, m.sequence_number ASC
+                        LIMIT $4
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE ${qs}.messages m
+                    SET receive_count = m.receive_count + 1,
+                        receipt_handle = md5(random()::text || clock_timestamp()::text || m.id),
+                        visible_at_ms = $5
+                    FROM candidates c
+                    WHERE m.id = c.id
+                    RETURNING m.id, m.queue_name, m.body, m.attributes, m.message_attributes, m.receipt_handle,
+                              m.receive_count, m.max_receive_count, m.created_at_ms, m.available_at_ms, m.visible_at_ms,
+                              m.delay_seconds, m.md5_of_body, m.md5_of_attributes,
+                              m.message_group_id, m.message_deduplication_id, m.sequence_number, m.deduplication_hash
+                    """
+                } else {
+                    """
+                    WITH candidates AS (
+                        SELECT id FROM ${qs}.messages
+                        WHERE queue_name = $1 AND visible_at_ms <= $2
+                          AND ($3 = 0 OR receive_count < $3)
+                        ORDER BY created_at_ms ASC
+                        LIMIT $4
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE ${qs}.messages m
+                    SET receive_count = m.receive_count + 1,
+                        receipt_handle = md5(random()::text || clock_timestamp()::text || m.id),
+                        visible_at_ms = $5
+                    FROM candidates c
+                    WHERE m.id = c.id
+                    RETURNING m.id, m.queue_name, m.body, m.attributes, m.message_attributes, m.receipt_handle,
+                              m.receive_count, m.max_receive_count, m.created_at_ms, m.available_at_ms, m.visible_at_ms,
+                              m.delay_seconds, m.md5_of_body, m.md5_of_attributes,
+                              m.message_group_id, m.message_deduplication_id, m.sequence_number, m.deduplication_hash
+                    """
+                }
+
+                let rs = st.conn.query(
+                    cte,
+                    [
+                        pt(req.queue_name),
+                        pi(req.now_ms),
+                        pi(req.max_receive_count.to_i64()),
+                        pi(req.max_messages.to_i64()),
+                        pi(new_vis),
+                    ],
+                    0u64,
+                    .None,
+                )?
+                st.conn.simple_query("COMMIT")?
+
+                let out: Vec<smq_core.Message> = []
+                for i in 0u64..rs.rows.len() {
+                    out.push(decode_message_row(rs.rows[i].clone()))
+                }
+                out
+            } catch {
+                e => {
+                    let _ = try { st.conn.simple_query("ROLLBACK")?; true } catch { _ => false }
+                    fail map_pg_err(e)
+                }
+            }
+        }
+    }
+
+    fn delete_message(queue_name: str, receipt_handle: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let n = try {
+                st.conn.exec(
+                    "DELETE FROM ${qs}.messages WHERE queue_name = $1 AND receipt_handle = $2",
+                    [pt(queue_name), pt(receipt_handle)],
+                    0u64,
+                    .None,
+                )?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            if n == 0 {
+                fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
+            }
+        }
+    }
+
+    fn delete_message_batch(queue_name: str, handles: Vec<str>) -> Vec<str> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let opt_handles: Vec<Option<str>> = []
+            for i in 0u64..handles.len() {
+                opt_handles.push(.Some(handles[i].clone()))
+            }
+            let arr = pg.encode_text_array(opt_handles.view_of())
+            let rs = try {
+                st.conn.query(
+                    "DELETE FROM ${qs}.messages WHERE queue_name = $1 AND receipt_handle = ANY($2::text[]) RETURNING receipt_handle",
+                    [pt(queue_name), pt(arr)],
+                    0u64,
+                    .None,
+                )?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            let out: Vec<str> = []
+            for i in 0u64..rs.rows.len() {
+                out.push(cell_str(rs.rows[i][0].clone()))
+            }
+            out
+        }
+    }
+
+    fn change_visibility(queue_name: str, receipt_handle: str, new_visible_at_ms: i64) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let n = try {
+                st.conn.exec(
+                    "UPDATE ${qs}.messages SET visible_at_ms = $1 WHERE queue_name = $2 AND receipt_handle = $3",
+                    [pi(new_visible_at_ms), pt(queue_name), pt(receipt_handle)],
+                    0u64,
+                    .None,
+                )?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            if n == 0 {
+                fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
+            }
+        }
+    }
+
+    fn change_visibility_batch(queue_name: str, entries: Vec<smq_core.VisibilityUpdate>) -> Vec<str> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.simple_query("BEGIN")?
+                let updated: Vec<str> = []
+                for i in 0u64..entries.len() {
+                    let e = entries[i]
+                    let n = st.conn.exec(
+                        "UPDATE ${qs}.messages SET visible_at_ms = $1 WHERE queue_name = $2 AND receipt_handle = $3",
+                        [pi(e.new_visible_at_ms), pt(queue_name), pt(e.receipt_handle)],
+                        0u64,
+                        .None,
+                    )?
+                    if n > 0 {
+                        updated.push(e.receipt_handle.clone())
+                    }
+                }
+                st.conn.simple_query("COMMIT")?
+                updated
+            } catch {
+                e => {
+                    let _ = try { st.conn.simple_query("ROLLBACK")?; true } catch { _ => false }
+                    fail map_pg_err(e)
+                }
+            }
+        }
+    }
+
+    fn sweep_dlq(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.simple_query("BEGIN")?
+                let rs = st.conn.query(
+                    """
+                    SELECT m.id, m.queue_name, m.body, m.attributes, m.message_attributes, m.receipt_handle,
+                           m.receive_count, m.max_receive_count, m.created_at_ms, m.available_at_ms, m.visible_at_ms,
+                           m.delay_seconds, m.md5_of_body, m.md5_of_attributes,
+                           m.message_group_id, m.message_deduplication_id, m.sequence_number, m.deduplication_hash,
+                           q.dead_letter_queue_name
+                    FROM ${qs}.messages m
+                    JOIN ${qs}.queues q ON q.name = m.queue_name
+                    WHERE q.max_receive_count > 0
+                      AND q.dead_letter_queue_name IS NOT NULL
+                      AND q.dead_letter_queue_name != ''
+                      AND m.receive_count >= q.max_receive_count
+                      AND m.visible_at_ms <= $1
+                    LIMIT $2
+                    FOR UPDATE OF m SKIP LOCKED
+                    """,
+                    [pi(now_ms), pi(limit.to_i64())],
+                    0u64,
+                    .None,
+                )?
+                let moved = 0u64
+                for i in 0u64..rs.rows.len() {
+                    let row = rs.rows[i].clone()
+                    let dlq_name = cell_str(row[18].clone())
+                    let m = decode_message_row(row)
+                    st.conn.exec("DELETE FROM ${qs}.messages WHERE id = $1", [pt(m.id)], 0u64, .None)?
+                    m.id = new_uuid()
+                    m.queue_name = dlq_name
+                    m.receipt_handle = new_uuid()
+                    m.receive_count = 0u32
+                    m.max_receive_count = 0u32
+                    m.visible_at_ms = now_ms
+                    m.available_at_ms = now_ms
+                    m.deduplication_hash = .None
+                    insert_one_pg_message(mut st.conn, qs.clone(), m, 0)?
+                    moved += 1u64
+                }
+                st.conn.simple_query("COMMIT")?
+                moved
+            } catch {
+                e => {
+                    let _ = try { st.conn.simple_query("ROLLBACK")?; true } catch { _ => false }
+                    fail map_pg_err(e)
+                }
+            }
+        }
+    }
+
+    fn sweep_expired(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                let d1 = st.conn.exec(
+                    "DELETE FROM ${qs}.deduplication_log WHERE expires_at_ms <= $1",
+                    [pi(now_ms)],
+                    0u64,
+                    .None,
+                )?
+                let d2 = st.conn.exec(
+                    """
+                    DELETE FROM ${qs}.messages WHERE id IN (
+                        SELECT m.id FROM ${qs}.messages m
+                        JOIN ${qs}.queues q ON q.name = m.queue_name
+                        WHERE m.created_at_ms + (q.message_retention_period::bigint * 1000) <= $1
+                        LIMIT $2
+                    )
+                    """,
+                    [pi(now_ms), pi(limit.to_i64())],
+                    0u64,
+                    .None,
+                )?
+                (d1 + d2).to_u64()
+            } catch {
+                e => fail map_pg_err(e)
+            }
+        }
+    }
+
+    fn redrive_messages(dlq_name: str, message_ids: Vec<str>, source_queue: str, now_ms: i64) -> u64 fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.simple_query("BEGIN")?
+                let moved = 0u64
+                for i in 0u64..message_ids.len() {
+                    let rs = st.conn.query(
+                        """
+                        SELECT id, queue_name, body, attributes, message_attributes, receipt_handle,
+                               receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
+                               delay_seconds, md5_of_body, md5_of_attributes,
+                               message_group_id, message_deduplication_id, sequence_number, deduplication_hash
+                        FROM ${qs}.messages WHERE id = $1 AND queue_name = $2
+                        """,
+                        [pt(message_ids[i]), pt(dlq_name)],
+                        0u64,
+                        .None,
+                    )?
+                    if !rs.rows.is_empty() {
+                        let m = decode_message_row(rs.rows[0].clone())
+                        st.conn.exec("DELETE FROM ${qs}.messages WHERE id = $1", [pt(m.id)], 0u64, .None)?
+                        m.id = new_uuid()
+                        m.queue_name = source_queue.clone()
+                        m.receipt_handle = new_uuid()
+                        m.receive_count = 0u32
+                        m.created_at_ms = now_ms
+                        m.available_at_ms = now_ms
+                        m.visible_at_ms = now_ms
+                        m.deduplication_hash = .None
+                        insert_one_pg_message(mut st.conn, qs.clone(), m, 0)?
+                        moved += 1u64
+                    }
+                }
+                st.conn.simple_query("COMMIT")?
+                moved
+            } catch {
+                e => {
+                    let _ = try { st.conn.simple_query("ROLLBACK")?; true } catch { _ => false }
+                    fail map_pg_err(e)
+                }
+            }
+        }
+    }
+
+    fn get_source_queue_for_dlq(dlq_name: str) -> str fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let rs = try {
+                st.conn.query("SELECT name FROM ${qs}.queues WHERE dead_letter_queue_name = $1 LIMIT 1", [pt(dlq_name)], 0u64, .None)?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            if !rs.rows.is_empty() {
+                cell_str(rs.rows[0][0].clone())
+            } else {
+                fail .SourceQueueNotFound { dlq_name: dlq_name.clone() }
+            }
+        }
+    }
+
+    fn list_messages_for_dashboard(queue_name: str, limit: u32) -> Vec<smq_core.Message> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let rs = try {
+                st.conn.query(
+                    """
+                    SELECT id, queue_name, body, attributes, message_attributes, receipt_handle,
+                           receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
+                           delay_seconds, md5_of_body, md5_of_attributes,
+                           message_group_id, message_deduplication_id, sequence_number, deduplication_hash
+                    FROM ${qs}.messages WHERE queue_name = $1 ORDER BY created_at_ms DESC LIMIT $2
+                    """,
+                    [pt(queue_name), pi(limit.to_i64())],
+                    0u64,
+                    .None,
+                )?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            let out: Vec<smq_core.Message> = []
+            for i in 0u64..rs.rows.len() {
+                out.push(decode_message_row(rs.rows[i].clone()))
+            }
+            out
+        }
+    }
+
+    fn purge_queue(queue_name: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.exec("DELETE FROM ${qs}.messages WHERE queue_name = $1", [pt(queue_name)], 0u64, .None)?
+                ()
+            } catch {
+                e => fail map_pg_err(e)
+            }
+        }
+    }
+
+    fn create_access_key(key: smq_core.AccessKey) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.exec(
+                    """
+                    INSERT INTO ${qs}.access_keys (access_key_id, secret_access_key, name, description, active, created_at_ms, last_used_at_ms)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    """,
+                    [
+                        pt(key.access_key_id),
+                        pt(key.secret_access_key),
+                        pt(key.name),
+                        pt(key.description),
+                        pb(key.active),
+                        pi(key.created_at_ms),
+                        popt_i(key.last_used_at_ms),
+                    ],
+                    0u64,
+                    .None,
+                )?
+                ()
+            } catch {
+                e => fail map_pg_err(e)
+            }
+        }
+    }
+
+    fn get_access_key(access_key_id: str) -> Option<smq_core.AccessKey> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let rs = try {
+                st.conn.query(
+                    "SELECT access_key_id, secret_access_key, name, description, active, created_at_ms, last_used_at_ms FROM ${qs}.access_keys WHERE access_key_id = $1",
+                    [pt(access_key_id)],
+                    0u64,
+                    .None,
+                )?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            if !rs.rows.is_empty() {
+                let r = rs.rows[0].clone()
+                .Some(smq_core.AccessKey {
+                    access_key_id: cell_str(r[0].clone()),
+                    secret_access_key: cell_str(r[1].clone()),
+                    name: cell_str(r[2].clone()),
+                    description: cell_str(r[3].clone()),
+                    active: cell_bool(r[4].clone()),
+                    created_at_ms: cell_i64(r[5].clone()),
+                    last_used_at_ms: cell_opt_i64(r[6].clone()),
+                })
+            } else {
+                .None
+            }
+        }
+    }
+
+    fn list_access_keys() -> Vec<smq_core.AccessKey> fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            let rs = try {
+                st.conn.query(
+                    "SELECT access_key_id, secret_access_key, name, description, active, created_at_ms, last_used_at_ms FROM ${qs}.access_keys ORDER BY created_at_ms DESC",
+                    [],
+                    0u64,
+                    .None,
+                )?
+            } catch {
+                e => fail map_pg_err(e)
+            }
+            let out: Vec<smq_core.AccessKey> = []
+            for i in 0u64..rs.rows.len() {
+                let r = rs.rows[i].clone()
+                out.push(smq_core.AccessKey {
+                    access_key_id: cell_str(r[0].clone()),
+                    secret_access_key: cell_str(r[1].clone()),
+                    name: cell_str(r[2].clone()),
+                    description: cell_str(r[3].clone()),
+                    active: cell_bool(r[4].clone()),
+                    created_at_ms: cell_i64(r[5].clone()),
+                    last_used_at_ms: cell_opt_i64(r[6].clone()),
+                })
+            }
+            out
+        }
+    }
+
+    fn deactivate_access_key(access_key_id: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.exec("UPDATE ${qs}.access_keys SET active = FALSE WHERE access_key_id = $1", [pt(access_key_id)], 0u64, .None)?
+                ()
+            } catch {
+                e => fail map_pg_err(e)
+            }
+        }
+    }
+
+    fn delete_access_key(access_key_id: str) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.exec("DELETE FROM ${qs}.access_keys WHERE access_key_id = $1", [pt(access_key_id)], 0u64, .None)?
+                ()
+            } catch {
+                e => fail map_pg_err(e)
+            }
+        }
+    }
+
+    fn touch_access_key(access_key_id: str, now_ms: i64) -> () fails { smq_core.StorageError } {
+        std.sync.Shared.with_mutex(pg_shared) { mut st =>
+            let qs = st.qschema.clone()
+            try {
+                st.conn.exec("UPDATE ${qs}.access_keys SET last_used_at_ms = $1 WHERE access_key_id = $2", [pi(now_ms), pt(access_key_id)], 0u64, .None)?
+                ()
+            } catch {
+                e => fail map_pg_err(e)
+            }
+        }
+    }
+}

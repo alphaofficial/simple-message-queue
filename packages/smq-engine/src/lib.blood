@@ -1,0 +1,13 @@
+namespace smq_engine;
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000
+}
+
+pub fn new_uuid_str() -> str needs { std.sys.Random } {
+    try {
+        std.Uuid.v4()?.text()
+    } catch {
+        std.os.Errno { .. } => "00000000-0000-4000-8000-000000000000"
+    }
+}

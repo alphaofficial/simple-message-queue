@@ -1,0 +1,61 @@
+namespace smq_engine;
+
+priv struct WaitHubState {
+    gens: Map<str, u64>
+    flag: std.sync.WaitFlag
+}
+
+pub linear struct WaitHub {
+    priv state: std.sync.Shared<std.sync.Mutex<WaitHubState>>
+}
+
+pub fn WaitHub.new() -> WaitHub {
+    let st = WaitHubState {
+        gens: Map.new(),
+        flag: std.sync.WaitFlag.new(),
+    }
+    WaitHub {
+        state: std.sync.Shared.new_mutex(move st),
+    }
+}
+
+pub fn WaitHub.share(h: WaitHub) -> WaitHub {
+    WaitHub {
+        state: h.state.share(),
+    }
+}
+
+pub fn WaitHub.release(move h: WaitHub) {
+    let WaitHub { state } = h
+    std.sync.Shared.release_mutex(move state)
+}
+
+pub fn WaitHub.generation(h: WaitHub, queue_name: str) -> u64 {
+    std.sync.Shared.with_mutex(h.state) { mut s =>
+        s.gens.get_cloned(queue_name) ?? 0u64
+    }
+}
+
+pub fn WaitHub.notify(h: WaitHub, queue_name: str) {
+    std.sync.Shared.with_mutex(h.state) { mut s =>
+        let next = (s.gens.get_cloned(queue_name) ?? 0u64) + 1u64
+        s.gens.insert(queue_name.clone(), next)
+        s.flag.notify_all()
+    }
+}
+
+pub fn WaitHub.wait_for_change(
+    h: WaitHub,
+    queue_name: str,
+    observed_gen: u64,
+    timeout_ms: u64,
+) -> bool needs { std.sys.Clock } {
+    if h.generation(queue_name) != observed_gen {
+        return true
+    }
+    let slice_ms = if timeout_ms > 50u64 { 50u64 } else { timeout_ms }
+    if slice_ms > 0u64 {
+        std.sys.Clock.sleep(std.time.Duration { ns: (slice_ms * 1000000u64).to_i64() })
+    }
+    h.generation(queue_name) != observed_gen
+}

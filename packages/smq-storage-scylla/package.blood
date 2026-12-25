@@ -1,0 +1,9 @@
+Package {
+    name: "smq_storage_scylla"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "smq_core" }
+        Dep { name: "smq_protocol" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

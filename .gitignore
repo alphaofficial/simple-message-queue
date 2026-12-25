@@ -50,6 +50,8 @@ Thumbs.db
 /build/
 /dist/
 /tmp/
+/bin/
+.blood/
 
 # Coverage files
 coverage.out

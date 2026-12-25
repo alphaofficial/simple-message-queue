@@ -1,0 +1,11 @@
+Package {
+    name: "smq_engine"
+    caps: [.Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "smq_core" }
+        Dep { name: "smq_protocol" }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

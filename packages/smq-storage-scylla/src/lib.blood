@@ -1,0 +1,846 @@
+namespace smq_storage_scylla;
+
+priv fn new_uuid() -> str needs { std.sys.Random } {
+    try {
+        std.Uuid.v4()?.text()
+    } catch {
+        std.os.Errno { .. } => "00000000-0000-4000-8000-000000000000"
+    }
+}
+
+priv fn pad20(v: i64) -> str {
+    let n = if v < 0 { 0u64 } else { v.to_u64() }
+    let digits = "$n"
+    if digits.len() >= 20u64 { return digits }
+    let out = std.bytes.Bytes.with_capacity(20u64)
+    for _ in 0u64..(20u64 - digits.len()) {
+        out.push_byte('0')
+    }
+    out.push_str(digits)
+    out.to_str() ?? digits
+}
+
+priv fn message_sk(msg: smq_core.Message) -> str {
+    if msg.message_group_id is .Some(gid) && !gid.is_empty() {
+        let seq = msg.sequence_number ?? pad20(msg.created_at_ms)
+        "FIFO#${gid}#${seq}"
+    } else {
+        "STD#${pad20(msg.created_at_ms)}#${msg.id}"
+    }
+}
+
+priv fn encode_attrs(m: Map<str, str>) -> str {
+    let b = std.bytes.Bytes.with_capacity(64u64)
+    smq_protocol.encode_str_map_json(m, mut b)
+    b.to_str() ?? "{}"
+}
+
+priv fn encode_msg_attrs(m: Map<str, smq_core.MessageAttribute>) -> str {
+    let b = std.bytes.Bytes.with_capacity(64u64)
+    smq_protocol.encode_message_attributes_json(m, mut b)
+    b.to_str() ?? "{}"
+}
+
+priv fn tbl_queues(opts: ScyllaOptions) -> str { "${opts.table_prefix}queues" }
+priv fn tbl_messages(opts: ScyllaOptions) -> str { "${opts.table_prefix}messages" }
+priv fn tbl_dedup(opts: ScyllaOptions) -> str { "${opts.table_prefix}dedup" }
+priv fn tbl_keys(opts: ScyllaOptions) -> str { "${opts.table_prefix}access_keys" }
+
+priv fn ensure_table(opts: ScyllaOptions, create_payload: str) -> () needs { http.Client, std.sys.Clock } fails { smq_core.StorageError } {
+    let reply = ddb_call(opts, "CreateTable", create_payload)?
+    if reply.status == 200u16 || ddb_is_resource_in_use(reply) {
+        return
+    }
+    fail .Backend { detail: ddb_error_message(reply) }
+}
+
+priv fn enable_ttl(opts: ScyllaOptions, table_name: str) -> () needs { http.Client, std.sys.Clock } {
+    let payload = "{\"TableName\":\"${table_name}\",\"TimeToLiveSpecification\":{\"Enabled\":true,\"AttributeName\":\"expires_at_s\"}}"
+    let _ = try { ddb_call(opts, "UpdateTimeToLive", payload)?; true } catch { _ => false }
+}
+
+pub fn init_scylla_tables(opts: ScyllaOptions) -> () needs { http.Client, std.sys.Clock } fails { smq_core.StorageError } {
+    let tq = tbl_queues(opts)
+    let tm = tbl_messages(opts)
+    let td = tbl_dedup(opts)
+    let tk = tbl_keys(opts)
+
+    ensure_table(
+        opts,
+        "{\"TableName\":\"${tq}\",\"AttributeDefinitions\":[{\"AttributeName\":\"name\",\"AttributeType\":\"S\"}],\"KeySchema\":[{\"AttributeName\":\"name\",\"KeyType\":\"HASH\"}],\"BillingMode\":\"PAY_PER_REQUEST\"}",
+    )?
+    ensure_table(
+        opts,
+        "{\"TableName\":\"${tm}\",\"AttributeDefinitions\":[{\"AttributeName\":\"queue_name\",\"AttributeType\":\"S\"},{\"AttributeName\":\"sk\",\"AttributeType\":\"S\"},{\"AttributeName\":\"receipt_handle\",\"AttributeType\":\"S\"}],\"KeySchema\":[{\"AttributeName\":\"queue_name\",\"KeyType\":\"HASH\"},{\"AttributeName\":\"sk\",\"KeyType\":\"RANGE\"}],\"GlobalSecondaryIndexes\":[{\"IndexName\":\"by_receipt\",\"KeySchema\":[{\"AttributeName\":\"receipt_handle\",\"KeyType\":\"HASH\"}],\"Projection\":{\"ProjectionType\":\"ALL\"}}],\"BillingMode\":\"PAY_PER_REQUEST\"}",
+    )?
+    ensure_table(
+        opts,
+        "{\"TableName\":\"${td}\",\"AttributeDefinitions\":[{\"AttributeName\":\"pk\",\"AttributeType\":\"S\"}],\"KeySchema\":[{\"AttributeName\":\"pk\",\"KeyType\":\"HASH\"}],\"BillingMode\":\"PAY_PER_REQUEST\"}",
+    )?
+    ensure_table(
+        opts,
+        "{\"TableName\":\"${tk}\",\"AttributeDefinitions\":[{\"AttributeName\":\"access_key_id\",\"AttributeType\":\"S\"}],\"KeySchema\":[{\"AttributeName\":\"access_key_id\",\"KeyType\":\"HASH\"}],\"BillingMode\":\"PAY_PER_REQUEST\"}",
+    )?
+
+    enable_ttl(opts, tm)
+    enable_ttl(opts, td)
+}
+
+priv fn decode_queue_item(item: std.json.Cursor) -> smq_core.Queue {
+    smq_core.Queue {
+        name: av_str(item, "name"),
+        url: av_str(item, "url"),
+        attributes: smq_protocol.decode_str_map_str(av_str(item, "attributes")),
+        visibility_timeout_seconds: av_i64(item, "visibility_timeout_seconds").to_u32(),
+        message_retention_period: av_i64(item, "message_retention_period").to_u32(),
+        max_receive_count: av_i64(item, "max_receive_count").to_u32(),
+        delay_seconds: av_i64(item, "delay_seconds").to_u32(),
+        receive_message_wait_time_seconds: av_i64(item, "receive_message_wait_time_seconds").to_u32(),
+        dead_letter_queue_name: av_opt_str(item, "dead_letter_queue_name"),
+        redrive_policy: av_opt_str(item, "redrive_policy"),
+        created_at_ms: av_i64(item, "created_at_ms"),
+        last_modified_at_ms: av_i64(item, "last_modified_at_ms"),
+        fifo_queue: av_bool(item, "fifo_queue"),
+        content_based_deduplication: av_bool(item, "content_based_deduplication"),
+        deduplication_scope: av_str(item, "deduplication_scope"),
+        fifo_throughput_limit: av_str(item, "fifo_throughput_limit"),
+    }
+}
+
+priv fn decode_message_item(item: std.json.Cursor) -> smq_core.Message {
+    smq_core.Message {
+        id: av_str(item, "id"),
+        queue_name: av_str(item, "queue_name"),
+        body: av_str(item, "body"),
+        attributes: smq_protocol.decode_str_map_str(av_str(item, "attributes")),
+        message_attributes: smq_protocol.decode_message_attributes_str(av_str(item, "message_attributes")),
+        receipt_handle: av_str(item, "receipt_handle"),
+        receive_count: av_i64(item, "receive_count").to_u32(),
+        max_receive_count: av_i64(item, "max_receive_count").to_u32(),
+        created_at_ms: av_i64(item, "created_at_ms"),
+        available_at_ms: av_i64(item, "available_at_ms"),
+        visible_at_ms: av_i64(item, "visible_at_ms"),
+        delay_seconds: av_i64(item, "delay_seconds").to_u32(),
+        md5_of_body: av_str(item, "md5_of_body"),
+        md5_of_attributes: av_str(item, "md5_of_attributes"),
+        message_group_id: av_opt_str(item, "message_group_id"),
+        message_deduplication_id: av_opt_str(item, "message_deduplication_id"),
+        sequence_number: av_opt_str(item, "sequence_number"),
+        deduplication_hash: av_opt_str(item, "deduplication_hash"),
+    }
+}
+
+priv fn encode_queue_put_item(table: str, q: smq_core.Queue, condition: Option<str>) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"TableName\":")
+    std.json.push_str(mut out, table)
+    out.push_str(",\"Item\":{")
+    push_av_s(mut out, "name", q.name, true)
+    push_av_s(mut out, "url", q.url, false)
+    push_av_s(mut out, "attributes", encode_attrs(q.attributes), false)
+    push_av_n(mut out, "visibility_timeout_seconds", q.visibility_timeout_seconds.to_i64(), false)
+    push_av_n(mut out, "message_retention_period", q.message_retention_period.to_i64(), false)
+    push_av_n(mut out, "max_receive_count", q.max_receive_count.to_i64(), false)
+    push_av_n(mut out, "delay_seconds", q.delay_seconds.to_i64(), false)
+    push_av_n(mut out, "receive_message_wait_time_seconds", q.receive_message_wait_time_seconds.to_i64(), false)
+    if q.dead_letter_queue_name is .Some(d) && !d.is_empty() {
+        push_av_s(mut out, "dead_letter_queue_name", d, false)
+    }
+    if q.redrive_policy is .Some(rp) && !rp.is_empty() {
+        push_av_s(mut out, "redrive_policy", rp, false)
+    }
+    push_av_n(mut out, "created_at_ms", q.created_at_ms, false)
+    push_av_n(mut out, "last_modified_at_ms", q.last_modified_at_ms, false)
+    push_av_bool(mut out, "fifo_queue", q.fifo_queue, false)
+    push_av_bool(mut out, "content_based_deduplication", q.content_based_deduplication, false)
+    push_av_s(mut out, "deduplication_scope", q.deduplication_scope, false)
+    push_av_s(mut out, "fifo_throughput_limit", q.fifo_throughput_limit, false)
+    out.push_byte('}')
+    if condition is .Some(cond) {
+        out.push_str(",\"ConditionExpression\":")
+        std.json.push_str(mut out, cond)
+    }
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+priv fn encode_message_put_item(table: str, msg: smq_core.Message, ttl_s: i64) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"TableName\":")
+    std.json.push_str(mut out, table)
+    out.push_str(",\"Item\":{")
+    push_av_s(mut out, "queue_name", msg.queue_name, true)
+    push_av_s(mut out, "sk", message_sk(msg), false)
+    push_av_s(mut out, "id", msg.id, false)
+    push_av_s(mut out, "body", msg.body, false)
+    push_av_s(mut out, "attributes", encode_attrs(msg.attributes), false)
+    push_av_s(mut out, "message_attributes", encode_msg_attrs(msg.message_attributes), false)
+    push_av_s(mut out, "receipt_handle", msg.receipt_handle, false)
+    push_av_n(mut out, "receive_count", msg.receive_count.to_i64(), false)
+    push_av_n(mut out, "max_receive_count", msg.max_receive_count.to_i64(), false)
+    push_av_n(mut out, "created_at_ms", msg.created_at_ms, false)
+    push_av_n(mut out, "available_at_ms", msg.available_at_ms, false)
+    push_av_n(mut out, "visible_at_ms", msg.visible_at_ms, false)
+    push_av_n(mut out, "delay_seconds", msg.delay_seconds.to_i64(), false)
+    push_av_s(mut out, "md5_of_body", msg.md5_of_body, false)
+    push_av_s(mut out, "md5_of_attributes", msg.md5_of_attributes, false)
+    push_av_n(mut out, "expires_at_s", ttl_s, false)
+    if msg.message_group_id is .Some(gid) && !gid.is_empty() {
+        push_av_s(mut out, "message_group_id", gid, false)
+    }
+    if msg.message_deduplication_id is .Some(did) && !did.is_empty() {
+        push_av_s(mut out, "message_deduplication_id", did, false)
+    }
+    if msg.sequence_number is .Some(seq) && !seq.is_empty() {
+        push_av_s(mut out, "sequence_number", seq, false)
+    }
+    if msg.deduplication_hash is .Some(dh) && !dh.is_empty() {
+        push_av_s(mut out, "deduplication_hash", dh, false)
+    }
+    out.push_str("}}")
+    out.to_str() ?? "{}"
+}
+
+priv fn query_queue_messages(opts: ScyllaOptions, queue_name: str, limit: u32) -> Vec<(str, smq_core.Message)> needs { http.Client, std.sys.Clock } fails { smq_core.StorageError } {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"TableName\":")
+    std.json.push_str(mut out, tbl_messages(opts))
+    out.push_str(",\"KeyConditionExpression\":\"queue_name = :q\",\"ExpressionAttributeValues\":{\":q\":{\"S\":")
+    std.json.push_str(mut out, queue_name)
+    out.push_str("}},\"Limit\":")
+    out.push_u64(limit.to_u64())
+    out.push_byte('}')
+
+    let reply = ddb_call(opts, "Query", out.to_str() ?? "{}")?
+    if reply.status != 200u16 {
+        fail .Backend { detail: ddb_error_message(reply) }
+    }
+
+    let items: Vec<(str, smq_core.Message)> = []
+    let root = std.json.Cursor.new(reply.body.view_of())
+    let _ = try {
+        if root.opt_field("Items")? is .Some(arr) {
+            let cur = arr
+            while cur.next_elem()? is .Some(it) {
+                let sk = av_str(it, "sk")
+                items.push((sk, decode_message_item(it)))
+            }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    items
+}
+
+priv fn find_by_receipt(opts: ScyllaOptions, queue_name: str, receipt_handle: str) -> Option<str> needs { http.Client, std.sys.Clock } fails { smq_core.StorageError } {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"TableName\":")
+    std.json.push_str(mut out, tbl_messages(opts))
+    out.push_str(",\"IndexName\":\"by_receipt\",\"KeyConditionExpression\":\"receipt_handle = :rh\",\"ExpressionAttributeValues\":{\":rh\":{\"S\":")
+    std.json.push_str(mut out, receipt_handle)
+    out.push_str("}},\"Limit\":5}")
+
+    let reply = ddb_call(opts, "Query", out.to_str() ?? "{}")?
+    if reply.status != 200u16 {
+        fail .Backend { detail: ddb_error_message(reply) }
+    }
+
+    let root = std.json.Cursor.new(reply.body.view_of())
+    let found: Option<str> = try {
+        let res: Option<str> = .None
+        if root.opt_field("Items")? is .Some(arr) {
+            let cur = arr
+            while cur.next_elem()? is .Some(it) {
+                if av_str(it, "queue_name") == queue_name {
+                    res = .Some(av_str(it, "sk"))
+                    break
+                }
+            }
+        }
+        res
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    found
+}
+
+priv fn delete_message_by_key(opts: ScyllaOptions, queue_name: str, sk: str) -> () needs { http.Client, std.sys.Clock } fails { smq_core.StorageError } {
+    let out = std.bytes.Bytes.with_capacity(192u64)
+    out.push_str("{\"TableName\":")
+    std.json.push_str(mut out, tbl_messages(opts))
+    out.push_str(",\"Key\":{")
+    push_av_s(mut out, "queue_name", queue_name, true)
+    push_av_s(mut out, "sk", sk, false)
+    out.push_str("}}")
+    let reply = ddb_call(opts, "DeleteItem", out.to_str() ?? "{}")?
+    if reply.status != 200u16 {
+        fail .Backend { detail: ddb_error_message(reply) }
+    }
+}
+
+priv fn send_one_scylla(opts: ScyllaOptions, msg: smq_core.Message, dedup_window_ms: i64) -> smq_core.SendOutcome needs { http.Client, std.sys.Clock } fails { smq_core.StorageError } {
+    let now_s = msg.created_at_ms / 1000
+    if msg.deduplication_hash is .Some(dh) && !dh.is_empty() {
+        let dpk = "${msg.queue_name}#${dh}"
+        let exp_s = (msg.created_at_ms + dedup_window_ms) / 1000
+        let dput = std.bytes.Bytes.with_capacity(320u64)
+        dput.push_str("{\"TableName\":")
+        std.json.push_str(mut dput, tbl_dedup(opts))
+        dput.push_str(",\"Item\":{")
+        push_av_s(mut dput, "pk", dpk, true)
+        push_av_s(mut dput, "message_id", msg.id, false)
+        if msg.sequence_number is .Some(seq) && !seq.is_empty() {
+            push_av_s(mut dput, "sequence_number", seq, false)
+        }
+        push_av_n(mut dput, "expires_at_s", exp_s, false)
+        dput.push_str("},\"ConditionExpression\":\"attribute_not_exists(pk) OR expires_at_s <= :now\",\"ExpressionAttributeValues\":{\":now\":{\"N\":\"")
+        dput.push_i64(now_s)
+        dput.push_str("\"}}}")
+
+        let dreply = ddb_call(opts, "PutItem", dput.to_str() ?? "{}")?
+        if ddb_is_conditional_failed(dreply) {
+            // Fetch original message_id + sequence_number
+            let gbuf = std.bytes.Bytes.with_capacity(160u64)
+            gbuf.push_str("{\"TableName\":")
+            std.json.push_str(mut gbuf, tbl_dedup(opts))
+            gbuf.push_str(",\"Key\":{")
+            push_av_s(mut gbuf, "pk", dpk, true)
+            gbuf.push_str("}}")
+            let greply = ddb_call(opts, "GetItem", gbuf.to_str() ?? "{}")?
+            if greply.status == 200u16 {
+                let root = std.json.Cursor.new(greply.body.view_of())
+                let orig: Option<(str, Option<str>)> = try {
+                    if root.opt_field("Item")? is .Some(it) {
+                        .Some((av_str(it, "message_id"), av_opt_str(it, "sequence_number")))
+                    } else {
+                        .None
+                    }
+                } catch {
+                    std.json.Bad { .. } => .None
+                }
+                if orig is .Some((mid, seq)) {
+                    return .Deduplicated { message_id: mid, sequence_number: seq }
+                }
+            }
+            return .Deduplicated { message_id: msg.id.clone(), sequence_number: msg.sequence_number.clone() }
+        } else if dreply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(dreply) }
+        }
+    }
+
+    let ttl_s = now_s + smq_core.DEFAULT_MESSAGE_RETENTION_PERIOD.to_i64()
+    let payload = encode_message_put_item(tbl_messages(opts), msg, ttl_s)
+    let reply = ddb_call(opts, "PutItem", payload)?
+    if reply.status != 200u16 {
+        fail .Backend { detail: ddb_error_message(reply) }
+    }
+    .Inserted
+}
+
+pub layer ScyllaStorage(opts: ScyllaOptions): smq_core.SmqStorage needs { http.Client, std.sys.Clock, std.sys.Random } fails { smq_core.StorageError } {
+    let _init: () = init_scylla_tables(opts)?
+
+    fn create_queue(queue: smq_core.Queue) -> () fails { smq_core.StorageError } {
+        let payload = encode_queue_put_item(tbl_queues(opts), queue, .Some("attribute_not_exists(#n)"))
+        // Add ExpressionAttributeNames for reserved keyword `name`
+        let with_names = "${payload[0..payload.len() - 1]},\"ExpressionAttributeNames\":{\"#n\":\"name\"}}"
+        let reply = ddb_call(opts, "PutItem", with_names)?
+        if ddb_is_conditional_failed(reply) {
+            fail .QueueAlreadyExists { name: queue.name.clone() }
+        }
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+    }
+
+    fn delete_queue(queue_name: str) -> () fails { smq_core.StorageError } {
+        // Check for linked DLQ for cascade deletion
+        let q_opt: Option<smq_core.Queue> = try {
+            let gbuf = std.bytes.Bytes.with_capacity(128u64)
+            gbuf.push_str("{\"TableName\":")
+            std.json.push_str(mut gbuf, tbl_queues(opts))
+            gbuf.push_str(",\"Key\":{")
+            push_av_s(mut gbuf, "name", queue_name, true)
+            gbuf.push_str("}}")
+            let gr = ddb_call(opts, "GetItem", gbuf.to_str() ?? "{}")?
+            if gr.status == 200u16 {
+                let root = std.json.Cursor.new(gr.body.view_of())
+                let parsed: Option<smq_core.Queue> = try {
+                    if root.opt_field("Item")? is .Some(it) { .Some(decode_queue_item(it)) } else { .None }
+                } catch { std.json.Bad { .. } => .None }
+                parsed
+            } else { .None }
+        } catch { _ => .None }
+
+        // Purge messages then delete queue
+        let msgs = query_queue_messages(opts, queue_name, 500u32)?
+        for i in 0u64..msgs.len() {
+            let (sk, _) = msgs[i]
+            delete_message_by_key(opts, queue_name, sk)?
+        }
+        let dbuf = std.bytes.Bytes.with_capacity(128u64)
+        dbuf.push_str("{\"TableName\":")
+        std.json.push_str(mut dbuf, tbl_queues(opts))
+        dbuf.push_str(",\"Key\":{")
+        push_av_s(mut dbuf, "name", queue_name, true)
+        dbuf.push_str("}}")
+        let _ = ddb_call(opts, "DeleteItem", dbuf.to_str() ?? "{}")?
+
+        if q_opt is .Some(q) {
+            if q.dead_letter_queue_name is .Some(dlq) && !dlq.is_empty() {
+                let dmsgs = query_queue_messages(opts, dlq, 500u32)?
+                for i in 0u64..dmsgs.len() {
+                    let (sk, _) = dmsgs[i]
+                    delete_message_by_key(opts, dlq, sk)?
+                }
+                let dbuf2 = std.bytes.Bytes.with_capacity(128u64)
+                dbuf2.push_str("{\"TableName\":")
+                std.json.push_str(mut dbuf2, tbl_queues(opts))
+                dbuf2.push_str(",\"Key\":{")
+                push_av_s(mut dbuf2, "name", dlq, true)
+                dbuf2.push_str("}}")
+                let _ = ddb_call(opts, "DeleteItem", dbuf2.to_str() ?? "{}")?
+            }
+        }
+    }
+
+    fn get_queue(queue_name: str) -> Option<smq_core.Queue> fails { smq_core.StorageError } {
+        let gbuf = std.bytes.Bytes.with_capacity(128u64)
+        gbuf.push_str("{\"TableName\":")
+        std.json.push_str(mut gbuf, tbl_queues(opts))
+        gbuf.push_str(",\"Key\":{")
+        push_av_s(mut gbuf, "name", queue_name, true)
+        gbuf.push_str("}}")
+        let reply = ddb_call(opts, "GetItem", gbuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+        let root = std.json.Cursor.new(reply.body.view_of())
+        try {
+            if root.opt_field("Item")? is .Some(it) { .Some(decode_queue_item(it)) } else { .None }
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+    }
+
+    fn list_queues(prefix: str) -> Vec<smq_core.Queue> fails { smq_core.StorageError } {
+        let sbuf = std.bytes.Bytes.with_capacity(128u64)
+        sbuf.push_str("{\"TableName\":")
+        std.json.push_str(mut sbuf, tbl_queues(opts))
+        sbuf.push_byte('}')
+        let reply = ddb_call(opts, "Scan", sbuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+        let out: Vec<smq_core.Queue> = []
+        let root = std.json.Cursor.new(reply.body.view_of())
+        let _ = try {
+            if root.opt_field("Items")? is .Some(arr) {
+                let cur = arr
+                while cur.next_elem()? is .Some(it) {
+                    let q = decode_queue_item(it)
+                    if prefix.is_empty() || q.name.starts_with(prefix) {
+                        out.push(move q)
+                    }
+                }
+            }
+            true
+        } catch {
+            std.json.Bad { .. } => false
+        }
+        out
+    }
+
+    fn update_queue_attributes(queue: smq_core.Queue) -> () fails { smq_core.StorageError } {
+        let payload = encode_queue_put_item(tbl_queues(opts), queue, .None)
+        let reply = ddb_call(opts, "PutItem", payload)?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+    }
+
+    fn get_queue_stats(queue_name: str, now_ms: i64) -> smq_core.QueueStats fails { smq_core.StorageError } {
+        let items = query_queue_messages(opts, queue_name, 1000u32)?
+        let avail = 0u64
+        let inflight = 0u64
+        let delayed = 0u64
+        for i in 0u64..items.len() {
+            let (_, m) = items[i]
+            if m.available_at_ms > now_ms {
+                delayed += 1u64
+            } else if m.visible_at_ms > now_ms {
+                inflight += 1u64
+            } else {
+                avail += 1u64
+            }
+        }
+        smq_core.QueueStats { available: avail, in_flight: inflight, delayed }
+    }
+
+    fn send_message(msg: smq_core.Message, dedup_window_ms: i64) -> smq_core.SendOutcome fails { smq_core.StorageError } {
+        send_one_scylla(opts, msg, dedup_window_ms)?
+    }
+
+    fn send_message_batch(msgs: Vec<smq_core.Message>, dedup_window_ms: i64) -> Vec<smq_core.SendOutcome> fails { smq_core.StorageError } {
+        let out: Vec<smq_core.SendOutcome> = []
+        for i in 0u64..msgs.len() {
+            out.push(send_one_scylla(opts, msgs[i].clone(), dedup_window_ms)?)
+        }
+        out
+    }
+
+    fn receive_messages(req: smq_core.ReceiveQuery) -> Vec<smq_core.Message> fails { smq_core.StorageError } {
+        let items = query_queue_messages(opts, req.queue_name, 100u32)?
+        let locked_groups: Set<str> = Set.new()
+        if req.is_fifo {
+            for i in 0u64..items.len() {
+                let (_, m) = items[i]
+                if m.visible_at_ms > req.now_ms && m.available_at_ms <= req.now_ms {
+                    if m.message_group_id is .Some(gid) {
+                        locked_groups.insert(gid.clone())
+                    }
+                }
+            }
+        }
+
+        let claimed: Vec<smq_core.Message> = []
+        let new_vis = req.now_ms + req.visibility_timeout_ms
+
+        for i in 0u64..items.len() {
+            if claimed.len() >= req.max_messages.to_u64() { break }
+            let (sk, orig) = items[i]
+            let m = orig.clone()
+            if m.visible_at_ms > req.now_ms { continue }
+
+            // Move to DLQ if max_receive_count exceeded
+            if req.max_receive_count > 0u32 && m.receive_count >= req.max_receive_count {
+                if req.dlq_name is .Some(dlq) && !dlq.is_empty() {
+                    delete_message_by_key(opts, req.queue_name, sk)?
+                    m.id = new_uuid()
+                    m.queue_name = dlq.clone()
+                    m.receipt_handle = new_uuid()
+                    m.receive_count = 0u32
+                    m.max_receive_count = 0u32
+                    m.visible_at_ms = req.now_ms
+                    m.available_at_ms = req.now_ms
+                    m.deduplication_hash = .None
+                    let _ = send_one_scylla(opts, m, 0)?
+                }
+                continue
+            }
+
+            if req.is_fifo {
+                if m.message_group_id is .Some(gid) && locked_groups.contains(gid) {
+                    continue
+                }
+            }
+
+            // Atomic conditional UpdateItem (Alternator LWT / Raft)
+            let new_rh = new_uuid()
+            let ubuf = std.bytes.Bytes.with_capacity(384u64)
+            ubuf.push_str("{\"TableName\":")
+            std.json.push_str(mut ubuf, tbl_messages(opts))
+            ubuf.push_str(",\"Key\":{")
+            push_av_s(mut ubuf, "queue_name", req.queue_name, true)
+            push_av_s(mut ubuf, "sk", sk, false)
+            ubuf.push_str("},\"UpdateExpression\":\"SET visible_at_ms = :nv, receipt_handle = :nrh, receive_count = receive_count + :one\",\"ConditionExpression\":\"visible_at_ms <= :now AND receipt_handle = :orh\",\"ExpressionAttributeValues\":{\":nv\":{\"N\":\"")
+            ubuf.push_i64(new_vis)
+            ubuf.push_str("\"},\":nrh\":{\"S\":")
+            std.json.push_str(mut ubuf, new_rh)
+            ubuf.push_str("},\":one\":{\"N\":\"1\"},\":now\":{\"N\":\"")
+            ubuf.push_i64(req.now_ms)
+            ubuf.push_str("\"},\":orh\":{\"S\":")
+            std.json.push_str(mut ubuf, m.receipt_handle)
+            ubuf.push_str("}}}")
+
+            let ureply = ddb_call(opts, "UpdateItem", ubuf.to_str() ?? "{}")?
+            if ddb_is_conditional_failed(ureply) {
+                // Another worker claimed this message concurrently; skip
+                continue
+            }
+            if ureply.status != 200u16 {
+                fail .Backend { detail: ddb_error_message(ureply) }
+            }
+
+            m.receive_count += 1u32
+            m.receipt_handle = new_rh
+            m.visible_at_ms = new_vis
+            if req.is_fifo {
+                if m.message_group_id is .Some(gid) {
+                    locked_groups.insert(gid.clone())
+                }
+            }
+            claimed.push(move m)
+        }
+        claimed
+    }
+
+    fn delete_message(queue_name: str, receipt_handle: str) -> () fails { smq_core.StorageError } {
+        let .Some(sk) = find_by_receipt(opts, queue_name, receipt_handle)? else {
+            fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
+        }
+        delete_message_by_key(opts, queue_name, sk)?
+    }
+
+    fn delete_message_batch(queue_name: str, handles: Vec<str>) -> Vec<str> fails { smq_core.StorageError } {
+        let deleted: Vec<str> = []
+        for i in 0u64..handles.len() {
+            if find_by_receipt(opts, queue_name, handles[i])? is .Some(sk) {
+                delete_message_by_key(opts, queue_name, sk)?
+                deleted.push(handles[i].clone())
+            }
+        }
+        deleted
+    }
+
+    fn change_visibility(queue_name: str, receipt_handle: str, new_visible_at_ms: i64) -> () fails { smq_core.StorageError } {
+        let .Some(sk) = find_by_receipt(opts, queue_name, receipt_handle)? else {
+            fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
+        }
+        let ubuf = std.bytes.Bytes.with_capacity(256u64)
+        ubuf.push_str("{\"TableName\":")
+        std.json.push_str(mut ubuf, tbl_messages(opts))
+        ubuf.push_str(",\"Key\":{")
+        push_av_s(mut ubuf, "queue_name", queue_name, true)
+        push_av_s(mut ubuf, "sk", sk, false)
+        ubuf.push_str("},\"UpdateExpression\":\"SET visible_at_ms = :nv\",\"ExpressionAttributeValues\":{\":nv\":{\"N\":\"")
+        ubuf.push_i64(new_visible_at_ms)
+        ubuf.push_str("\"}}}")
+        let reply = ddb_call(opts, "UpdateItem", ubuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+    }
+
+    fn change_visibility_batch(queue_name: str, entries: Vec<smq_core.VisibilityUpdate>) -> Vec<str> fails { smq_core.StorageError } {
+        let updated: Vec<str> = []
+        for i in 0u64..entries.len() {
+            let e = entries[i]
+            if find_by_receipt(opts, queue_name, e.receipt_handle)? is .Some(sk) {
+                let ubuf = std.bytes.Bytes.with_capacity(256u64)
+                ubuf.push_str("{\"TableName\":")
+                std.json.push_str(mut ubuf, tbl_messages(opts))
+                ubuf.push_str(",\"Key\":{")
+                push_av_s(mut ubuf, "queue_name", queue_name, true)
+                push_av_s(mut ubuf, "sk", sk, false)
+                ubuf.push_str("},\"UpdateExpression\":\"SET visible_at_ms = :nv\",\"ExpressionAttributeValues\":{\":nv\":{\"N\":\"")
+                ubuf.push_i64(e.new_visible_at_ms)
+                ubuf.push_str("\"}}}")
+                let reply = ddb_call(opts, "UpdateItem", ubuf.to_str() ?? "{}")?
+                if reply.status == 200u16 {
+                    updated.push(e.receipt_handle.clone())
+                }
+            }
+        }
+        updated
+    }
+
+    fn sweep_dlq(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
+        // Scylla/Alternator handles DLQ moves inline on receive; periodic sweep is a no-op
+        0u64
+    }
+
+    fn sweep_expired(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
+        // Native Alternator/DynamoDB TTL expires messages & dedup entries automatically
+        0u64
+    }
+
+    fn redrive_messages(dlq_name: str, message_ids: Vec<str>, source_queue: str, now_ms: i64) -> u64 fails { smq_core.StorageError } {
+        let wanted: Set<str> = Set.new()
+        for i in 0u64..message_ids.len() {
+            wanted.insert(message_ids[i].clone())
+        }
+        let items = query_queue_messages(opts, dlq_name, 500u32)?
+        let moved = 0u64
+        for i in 0u64..items.len() {
+            let (sk, orig) = items[i]
+            if wanted.contains(orig.id) {
+                delete_message_by_key(opts, dlq_name, sk)?
+                let m = orig.clone()
+                m.id = new_uuid()
+                m.queue_name = source_queue.clone()
+                m.receipt_handle = new_uuid()
+                m.receive_count = 0u32
+                m.created_at_ms = now_ms
+                m.available_at_ms = now_ms
+                m.visible_at_ms = now_ms
+                m.deduplication_hash = .None
+                let _ = send_one_scylla(opts, m, 0)?
+                moved += 1u64
+            }
+        }
+        moved
+    }
+
+    fn get_source_queue_for_dlq(dlq_name: str) -> str fails { smq_core.StorageError } {
+        let sbuf = std.bytes.Bytes.with_capacity(128u64)
+        sbuf.push_str("{\"TableName\":")
+        std.json.push_str(mut sbuf, tbl_queues(opts))
+        sbuf.push_byte('}')
+        let reply = ddb_call(opts, "Scan", sbuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+        let root = std.json.Cursor.new(reply.body.view_of())
+        let found: Option<str> = try {
+            let res: Option<str> = .None
+            if root.opt_field("Items")? is .Some(arr) {
+                let cur = arr
+                while cur.next_elem()? is .Some(it) {
+                    let q = decode_queue_item(it)
+                    if q.dead_letter_queue_name is .Some(d) && d == dlq_name {
+                        res = .Some(q.name)
+                        break
+                    }
+                }
+            }
+            res
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        if found is .Some(src) { src } else { fail .SourceQueueNotFound { dlq_name: dlq_name.clone() } }
+    }
+
+    fn list_messages_for_dashboard(queue_name: str, limit: u32) -> Vec<smq_core.Message> fails { smq_core.StorageError } {
+        let items = query_queue_messages(opts, queue_name, limit)?
+        let out: Vec<smq_core.Message> = []
+        for i in 0u64..items.len() {
+            let (_, m) = items[i]
+            out.push(m.clone())
+        }
+        out
+    }
+
+    fn purge_queue(queue_name: str) -> () fails { smq_core.StorageError } {
+        let items = query_queue_messages(opts, queue_name, 500u32)?
+        for i in 0u64..items.len() {
+            let (sk, _) = items[i]
+            delete_message_by_key(opts, queue_name, sk)?
+        }
+    }
+
+    fn create_access_key(key: smq_core.AccessKey) -> () fails { smq_core.StorageError } {
+        let out = std.bytes.Bytes.with_capacity(256u64)
+        out.push_str("{\"TableName\":")
+        std.json.push_str(mut out, tbl_keys(opts))
+        out.push_str(",\"Item\":{")
+        push_av_s(mut out, "access_key_id", key.access_key_id, true)
+        push_av_s(mut out, "secret_access_key", key.secret_access_key, false)
+        push_av_s(mut out, "name", key.name, false)
+        push_av_s(mut out, "description", key.description, false)
+        push_av_bool(mut out, "active", key.active, false)
+        push_av_n(mut out, "created_at_ms", key.created_at_ms, false)
+        if key.last_used_at_ms is .Some(lu) {
+            push_av_n(mut out, "last_used_at_ms", lu, false)
+        }
+        out.push_str("}}")
+        let reply = ddb_call(opts, "PutItem", out.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+    }
+
+    fn get_access_key(access_key_id: str) -> Option<smq_core.AccessKey> fails { smq_core.StorageError } {
+        let gbuf = std.bytes.Bytes.with_capacity(128u64)
+        gbuf.push_str("{\"TableName\":")
+        std.json.push_str(mut gbuf, tbl_keys(opts))
+        gbuf.push_str(",\"Key\":{")
+        push_av_s(mut gbuf, "access_key_id", access_key_id, true)
+        gbuf.push_str("}}")
+        let reply = ddb_call(opts, "GetItem", gbuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+        let root = std.json.Cursor.new(reply.body.view_of())
+        try {
+            if root.opt_field("Item")? is .Some(it) {
+                .Some(smq_core.AccessKey {
+                    access_key_id: av_str(it, "access_key_id"),
+                    secret_access_key: av_str(it, "secret_access_key"),
+                    name: av_str(it, "name"),
+                    description: av_str(it, "description"),
+                    active: av_bool(it, "active"),
+                    created_at_ms: av_i64(it, "created_at_ms"),
+                    last_used_at_ms: av_opt_i64(it, "last_used_at_ms"),
+                })
+            } else { .None }
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+    }
+
+    fn list_access_keys() -> Vec<smq_core.AccessKey> fails { smq_core.StorageError } {
+        let sbuf = std.bytes.Bytes.with_capacity(128u64)
+        sbuf.push_str("{\"TableName\":")
+        std.json.push_str(mut sbuf, tbl_keys(opts))
+        sbuf.push_byte('}')
+        let reply = ddb_call(opts, "Scan", sbuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+        let out: Vec<smq_core.AccessKey> = []
+        let root = std.json.Cursor.new(reply.body.view_of())
+        let _ = try {
+            if root.opt_field("Items")? is .Some(arr) {
+                let cur = arr
+                while cur.next_elem()? is .Some(it) {
+                    out.push(smq_core.AccessKey {
+                        access_key_id: av_str(it, "access_key_id"),
+                        secret_access_key: av_str(it, "secret_access_key"),
+                        name: av_str(it, "name"),
+                        description: av_str(it, "description"),
+                        active: av_bool(it, "active"),
+                        created_at_ms: av_i64(it, "created_at_ms"),
+                        last_used_at_ms: av_opt_i64(it, "last_used_at_ms"),
+                    })
+                }
+            }
+            true
+        } catch {
+            std.json.Bad { .. } => false
+        }
+        out
+    }
+
+    fn deactivate_access_key(access_key_id: str) -> () fails { smq_core.StorageError } {
+        let ubuf = std.bytes.Bytes.with_capacity(192u64)
+        ubuf.push_str("{\"TableName\":")
+        std.json.push_str(mut ubuf, tbl_keys(opts))
+        ubuf.push_str(",\"Key\":{")
+        push_av_s(mut ubuf, "access_key_id", access_key_id, true)
+        ubuf.push_str("},\"UpdateExpression\":\"SET active = :f\",\"ExpressionAttributeValues\":{\":f\":{\"BOOL\":false}}}")
+        let reply = ddb_call(opts, "UpdateItem", ubuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+    }
+
+    fn delete_access_key(access_key_id: str) -> () fails { smq_core.StorageError } {
+        let dbuf = std.bytes.Bytes.with_capacity(128u64)
+        dbuf.push_str("{\"TableName\":")
+        std.json.push_str(mut dbuf, tbl_keys(opts))
+        dbuf.push_str(",\"Key\":{")
+        push_av_s(mut dbuf, "access_key_id", access_key_id, true)
+        dbuf.push_str("}}")
+        let reply = ddb_call(opts, "DeleteItem", dbuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+    }
+
+    fn touch_access_key(access_key_id: str, now_ms: i64) -> () fails { smq_core.StorageError } {
+        let ubuf = std.bytes.Bytes.with_capacity(192u64)
+        ubuf.push_str("{\"TableName\":")
+        std.json.push_str(mut ubuf, tbl_keys(opts))
+        ubuf.push_str(",\"Key\":{")
+        push_av_s(mut ubuf, "access_key_id", access_key_id, true)
+        ubuf.push_str("},\"UpdateExpression\":\"SET last_used_at_ms = :t\",\"ExpressionAttributeValues\":{\":t\":{\"N\":\"")
+        ubuf.push_i64(now_ms)
+        ubuf.push_str("\"}}}")
+        let reply = ddb_call(opts, "UpdateItem", ubuf.to_str() ?? "{}")?
+        if reply.status != 200u16 {
+            fail .Backend { detail: ddb_error_message(reply) }
+        }
+    }
+}

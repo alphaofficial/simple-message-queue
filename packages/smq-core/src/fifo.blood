@@ -1,0 +1,149 @@
+namespace smq_core;
+
+pub fn is_fifo_queue(queue_name: str) -> bool {
+    queue_name.ends_with(".fifo")
+}
+
+pub fn validate_fifo_queue_name(queue_name: str) -> () fails { SqsError } {
+    if !is_fifo_queue(queue_name) {
+        fail sqs_bad_request("InvalidParameterValue", "FIFO queue name must end with .fifo suffix")
+    }
+    let base_len = queue_name.len() - 5u64
+    if base_len == 0u64 || base_len > 75u64 {
+        fail sqs_bad_request("InvalidParameterValue", "FIFO queue base name must be 1-75 characters")
+    }
+}
+
+pub fn setup_fifo_queue(mut queue: Queue) -> () fails { SqsError } {
+    let fifo_attr = (queue.attributes.get_cloned("FifoQueue") ?? "") == "true"
+    let by_name = is_fifo_queue(queue.name)
+
+    if fifo_attr && !by_name {
+        fail sqs_bad_request("InvalidParameterValue", "FIFO queue name must end with .fifo suffix")
+    }
+
+    if !by_name && !fifo_attr {
+        queue.fifo_queue = false
+        return
+    }
+
+    validate_fifo_queue_name(queue.name)?
+    queue.fifo_queue = true
+
+    if queue.deduplication_scope.is_empty() {
+        queue.deduplication_scope = "queue"
+    }
+    if queue.fifo_throughput_limit.is_empty() {
+        queue.fifo_throughput_limit = "perQueue"
+    }
+    if queue.delay_seconds > 0u32 {
+        fail sqs_bad_request("InvalidParameterValue", "FIFO queues do not support DelaySeconds > 0")
+    }
+}
+
+pub fn validate_fifo_message(msg: Message, queue: Queue) -> () fails { SqsError } {
+    if !queue.fifo_queue {
+        if msg.message_group_id is .Some(gid) && !gid.is_empty() {
+            fail sqs_bad_request("InvalidParameterValue", "MessageGroupId is only valid for FIFO queues")
+        }
+        if msg.message_deduplication_id is .Some(did) && !did.is_empty() {
+            fail sqs_bad_request("InvalidParameterValue", "MessageDeduplicationId is only valid for FIFO queues")
+        }
+        return
+    }
+
+    let .Some(gid) = msg.message_group_id else {
+        fail sqs_bad_request("InvalidParameterValue", "MessageGroupId is required for FIFO queues")
+    }
+    if gid.is_empty() || gid.len() > 128u64 {
+        fail sqs_bad_request("InvalidParameterValue", "MessageGroupId must be 1-128 characters")
+    }
+
+    let has_dedup = if msg.message_deduplication_id is .Some(did) {
+        if did.len() > 128u64 {
+            fail sqs_bad_request("InvalidParameterValue", "MessageDeduplicationId must be up to 128 characters")
+        }
+        !did.is_empty()
+    } else {
+        false
+    }
+
+    if !queue.content_based_deduplication && !has_dedup {
+        fail sqs_bad_request(
+            "InvalidParameterValue",
+            "MessageDeduplicationId is required when ContentBasedDeduplication is disabled",
+        )
+    }
+}
+
+pub struct SequenceGenerator {
+    priv last: std.sync.Atomic<u64>
+}
+
+pub fn SequenceGenerator.new() -> SequenceGenerator {
+    SequenceGenerator {
+        last: std.sync.Atomic.new(0u64),
+    }
+}
+
+pub fn SequenceGenerator.next(gen: SequenceGenerator, now_ms: i64) -> str {
+    let base = if now_ms > 0 { (now_ms.to_u64()) << 20u64 } else { 0u64 }
+    let val = loop () {
+        let prev = gen.last.load(std.sync.Ordering.Acquire)
+        let candidate = if base > prev { base } else { prev + 1u64 }
+        let (_, ok) = gen.last.compare_exchange(
+            prev,
+            candidate,
+            std.sync.Ordering.AcqRel,
+            std.sync.Ordering.Acquire,
+        )
+        if ok {
+            break candidate
+        }
+        continue()
+    }
+    format_u64_padded20(val)
+}
+
+priv fn format_u64_padded20(v: u64) -> str {
+    let digits = "$v"
+    if digits.len() >= 20u64 {
+        return digits
+    }
+    let out = std.bytes.Bytes.with_capacity(20u64)
+    let pad = 20u64 - digits.len()
+    for _ in 0u64..pad {
+        out.push_byte('0')
+    }
+    out.push_str(digits)
+    out.to_str() ?? digits
+}
+
+pub fn prepare_fifo_message(
+    mut msg: Message,
+    queue: Queue,
+    gen: SequenceGenerator,
+    now_ms: i64,
+) -> () {
+    if !queue.fifo_queue {
+        return
+    }
+
+    msg.sequence_number = .Some(gen.next(now_ms))
+
+    let needs_content_dedup = if msg.message_deduplication_id is .Some(did) {
+        did.is_empty()
+    } else {
+        true
+    }
+
+    if needs_content_dedup && queue.content_based_deduplication {
+        let generated = content_based_dedup_id(msg.body, msg.message_attributes)
+        msg.message_deduplication_id = .Some(generated)
+    }
+
+    if msg.message_deduplication_id is .Some(did) && !did.is_empty() {
+        let hash = deduplication_hash(queue.name, queue.deduplication_scope, msg.message_group_id, did)
+        msg.deduplication_hash = .Some(hash)
+    }
+}

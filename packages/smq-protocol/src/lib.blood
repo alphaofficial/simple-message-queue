@@ -1,0 +1,66 @@
+namespace smq_protocol;
+
+pub fn detect_protocol(content_type: str) -> ProtocolFormat {
+    if content_type.contains("application/x-amz-json-1.0") {
+        .AwsJson10
+    } else {
+        .AwsQueryXml
+    }
+}
+
+pub fn content_type_for(format: ProtocolFormat) -> str {
+    match format {
+        .AwsJson10 => "application/x-amz-json-1.0"
+        .AwsQueryXml => "application/xml"
+    }
+}
+
+pub fn decode_sqs_request(
+    content_type: str,
+    amz_target: Option<str>,
+    body: [u8],
+) -> (ProtocolFormat, SqsCommand) fails { smq_core.SqsError } {
+    let fmt = detect_protocol(content_type)
+    match fmt {
+        .AwsJson10 => {
+            let .Some(target) = amz_target else {
+                fail smq_core.sqs_bad_request("InvalidAction", "Missing x-amz-target header")
+            }
+            let prefix = "AmazonSQS."
+            if !target.starts_with(prefix) {
+                fail smq_core.sqs_bad_request("InvalidAction", "Invalid target: $target")
+            }
+            let action = target[prefix.len()..target.len()].clone()
+            let cmd = decode_json_command(action, body)?
+            (.AwsJson10, cmd)
+        }
+        .AwsQueryXml => {
+            let cmd = decode_form_command(body)?
+            (.AwsQueryXml, cmd)
+        }
+    }
+}
+
+pub fn encode_sqs_response(
+    format: ProtocolFormat,
+    result: SqsResult,
+    request_id: str,
+    mut out: std.bytes.Bytes,
+) {
+    match format {
+        .AwsJson10 => encode_json_result(result, mut out)
+        .AwsQueryXml => encode_xml_result(result, request_id, mut out)
+    }
+}
+
+pub fn encode_sqs_error(
+    format: ProtocolFormat,
+    err: smq_core.SqsError,
+    request_id: str,
+    mut out: std.bytes.Bytes,
+) {
+    match format {
+        .AwsJson10 => encode_json_error(err, mut out)
+        .AwsQueryXml => encode_xml_error(err, request_id, mut out)
+    }
+}

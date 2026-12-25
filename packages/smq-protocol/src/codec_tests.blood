@@ -1,0 +1,75 @@
+namespace smq_protocol;
+
+test "decode_json_and_form_send_message_parity" {
+    let json_body = std.bytes.of_str(
+        "{\"QueueUrl\":\"http://localhost:8080/orders.fifo\",\"MessageBody\":\"hello world\",\"DelaySeconds\":5,\"MessageGroupId\":\"g1\",\"MessageDeduplicationId\":\"d1\",\"MessageAttributes\":{\"Env\":{\"DataType\":\"String\",\"StringValue\":\"prod\"}}}"
+    )
+    let (fmt1, cmd1) = decode_sqs_request(
+        "application/x-amz-json-1.0",
+        .Some("AmazonSQS.SendMessage"),
+        json_body,
+    )?
+    assert fmt1 == .AwsJson10
+
+    let form_body = std.bytes.of_str(
+        "Action=SendMessage&QueueUrl=http%3A%2F%2Flocalhost%3A8080%2Forders.fifo&MessageBody=hello+world&DelaySeconds=5&MessageGroupId=g1&MessageDeduplicationId=d1&MessageAttribute.1.Name=Env&MessageAttribute.1.Value.DataType=String&MessageAttribute.1.Value.StringValue=prod"
+    )
+    let (fmt2, cmd2) = decode_sqs_request(
+        "application/x-www-form-urlencoded",
+        .None,
+        form_body,
+    )?
+    assert fmt2 == .AwsQueryXml
+
+    match cmd1 {
+        .SendMessage(a) => {
+            match cmd2 {
+                .SendMessage(b) => {
+                    assert a.queue_url == b.queue_url
+                    assert a.body == b.body
+                    assert a.delay_seconds == b.delay_seconds
+                    assert a.message_group_id == b.message_group_id
+                    assert a.message_deduplication_id == b.message_deduplication_id
+                    assert (a.message_attributes.get_cloned("Env") ?? smq_core.MessageAttribute { data_type: "", string_value: .None, binary_value: .None })
+                        == (b.message_attributes.get_cloned("Env") ?? smq_core.MessageAttribute { data_type: "", string_value: .None, binary_value: .None })
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "encode_xml_escapes_body_and_emits_get_queue_url_response" {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    encode_xml_result(.GetQueueUrl { queue_url: "http://localhost:8080/q1" }, "req-1", mut out)
+    let xml = out.to_str()?
+    assert xml.contains("<GetQueueUrlResponse><GetQueueUrlResult><QueueUrl>http://localhost:8080/q1</QueueUrl></GetQueueUrlResult>")
+    assert xml.contains("<RequestId>req-1</RequestId>")
+
+    let out2 = std.bytes.Bytes.with_capacity(256u64)
+    let msg = ReceivedMessageOut {
+        message_id: "m1",
+        receipt_handle: "rh1",
+        md5_of_body: "abc",
+        md5_of_attributes: "",
+        body: "<a attr=\"1\">&'ok'</a>",
+        attributes: Map.new(),
+        message_attributes: Map.new(),
+        message_group_id: .None,
+        message_deduplication_id: .None,
+        sequence_number: .None,
+    }
+    encode_xml_result(.ReceiveMessage { messages: [msg] }, "req-2", mut out2)
+    let xml2 = out2.to_str()?
+    assert xml2.contains("<Body>&lt;a attr=&quot;1&quot;&gt;&amp;&apos;ok&apos;&lt;/a&gt;</Body>")
+    assert xml2.contains("<MD5OfBody>abc</MD5OfBody>")
+    assert xml2.contains("<MD5OfMessageBody>abc</MD5OfMessageBody>")
+}
+
+test "encode_json_error_matches_aws_sqs_shape" {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    encode_json_error(smq_core.sqs_bad_request("QueueDoesNotExist", "Queue does not exist"), mut out)
+    let s = out.to_str()?
+    assert s == "{\"__type\":\"com.amazon.sqs.api#QueueDoesNotExist\",\"code\":\"QueueDoesNotExist\",\"message\":\"Queue does not exist\"}"
+}

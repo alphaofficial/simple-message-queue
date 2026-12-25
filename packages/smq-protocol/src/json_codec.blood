@@ -1,0 +1,491 @@
+namespace smq_protocol;
+
+priv fn bad_json(msg: str) -> smq_core.SqsError {
+    smq_core.sqs_bad_request("InvalidRequest", msg)
+}
+
+pub fn decode_str_map(c: std.json.Cursor) -> Map<str, str> fails { std.json.Bad } {
+    let out: Map<str, str> = Map.new()
+    let cur = c
+    while cur.next_field()? is .Some(f) {
+        let k = f.key_str()?
+        let v = f.value.as_str()?
+        out.insert(move k, move v)
+    }
+    out
+}
+
+pub fn decode_str_vec(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let cur = c
+    while cur.next_elem()? is .Some(elem) {
+        out.push(elem.as_str()?)
+    }
+    out
+}
+
+pub fn decode_message_attributes_cursor(c: std.json.Cursor) -> Map<str, smq_core.MessageAttribute> fails { std.json.Bad } {
+    let out: Map<str, smq_core.MessageAttribute> = Map.new()
+    let cur = c
+    while cur.next_field()? is .Some(f) {
+        let name = f.key_str()?
+        let data_type = f.value.str_or("DataType", "")?
+        let string_value = f.value.opt_str("StringValue")?
+        let bin_b64 = f.value.opt_str("BinaryValue")?
+        let binary_value: Option<Vec<u8>> = if bin_b64 is .Some(b64) && !b64.is_empty() {
+            let decoded = try {
+                std.enc.base64_decode_vec(std.bytes.of_str(b64), std.enc.Base64.Standard)?
+            } catch {
+                std.Malformed { .. } => []
+            }
+            .Some(decoded)
+        } else {
+            .None
+        }
+        out.insert(
+            move name,
+            smq_core.MessageAttribute {
+                data_type,
+                string_value,
+                binary_value,
+            },
+        )
+    }
+    out
+}
+
+pub fn encode_str_map_json(m: Map<str, str>, mut out: std.bytes.Bytes) {
+    out.push_byte('{')
+    let keys = m.keys_view()
+    for i in 0u64..keys.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        let k = keys[i]
+        let v = m.get_cloned(k) ?? ""
+        std.json.push_str(mut out, k)
+        out.push_byte(':')
+        std.json.push_str(mut out, v)
+    }
+    out.push_byte('}')
+}
+
+pub fn encode_message_attributes_json(attrs: Map<str, smq_core.MessageAttribute>, mut out: std.bytes.Bytes) {
+    out.push_byte('{')
+    let keys = attrs.keys_view()
+    for i in 0u64..keys.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        let k = keys[i]
+        let .Some(attr) = attrs.get_view(k) else { continue }
+        std.json.push_str(mut out, k)
+        out.push_str(":{\"DataType\":")
+        std.json.push_str(mut out, attr.data_type)
+        if attr.string_value is .Some(sv) && !sv.is_empty() {
+            out.push_str(",\"StringValue\":")
+            std.json.push_str(mut out, sv)
+        }
+        if attr.binary_value is .Some(bv) && !bv.is_empty() {
+            out.push_str(",\"BinaryValue\":")
+            let b64 = std.enc.base64_str(bv.view_of(), std.enc.Base64.Standard)
+            std.json.push_str(mut out, b64)
+        }
+        out.push_byte('}')
+    }
+    out.push_byte('}')
+}
+
+pub fn decode_str_map_str(s: str) -> Map<str, str> {
+    if s.is_empty() {
+        return Map.new()
+    }
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(s))
+        decode_str_map(c)?
+    } catch {
+        std.json.Bad { .. } => Map.new()
+    }
+}
+
+pub fn decode_message_attributes_str(s: str) -> Map<str, smq_core.MessageAttribute> {
+    if s.is_empty() {
+        return Map.new()
+    }
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(s))
+        decode_message_attributes_cursor(c)?
+    } catch {
+        std.json.Bad { .. } => Map.new()
+    }
+}
+
+priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails { std.json.Bad, smq_core.SqsError } {
+    let empty: [u8; 2] = ['{', '}']
+    let root = if body.len() == 0u64 {
+        std.json.Cursor.new(empty)
+    } else {
+        std.json.Cursor.new(body)
+    }
+
+    if action == "CreateQueue" {
+        let name = root.str_or("QueueName", "")?
+        let attrs = if root.opt_field("Attributes")? is .Some(ac) {
+            decode_str_map(ac)?
+        } else {
+            Map.new()
+        }
+        return .CreateQueue { name, attributes: attrs }
+    }
+    if action == "DeleteQueue" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        return .DeleteQueue { queue_url }
+    }
+    if action == "ListQueues" {
+        let prefix = root.str_or("QueueNamePrefix", "")?
+        return .ListQueues { prefix }
+    }
+    if action == "GetQueueUrl" {
+        let name = root.str_or("QueueName", "")?
+        return .GetQueueUrl { name }
+    }
+    if action == "SendMessage" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let body_str = root.str_or("MessageBody", "")?
+        let delay: Option<u32> = if root.opt_u64("DelaySeconds")? is .Some(d) {
+            .Some(d.to_u32())
+        } else {
+            .None
+        }
+        let msg_attrs = if root.opt_field("MessageAttributes")? is .Some(mc) {
+            decode_message_attributes_cursor(mc)?
+        } else {
+            Map.new()
+        }
+        let group_id = root.opt_str("MessageGroupId")?
+        let dedup_id = root.opt_str("MessageDeduplicationId")?
+        return .SendMessage(SendMessageInput {
+            queue_url,
+            body: body_str,
+            delay_seconds: delay,
+            message_attributes: msg_attrs,
+            message_group_id: group_id,
+            message_deduplication_id: dedup_id,
+        })
+    }
+    if action == "SendMessageBatch" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let entries: Vec<SendBatchEntryInput> = []
+        if root.opt_field("Entries")? is .Some(ec) {
+            let cur = ec
+            while cur.next_elem()? is .Some(item) {
+                let id = item.str_or("Id", "")?
+                let body_str = item.str_or("MessageBody", "")?
+                let delay: Option<u32> = if item.opt_u64("DelaySeconds")? is .Some(d) {
+                    .Some(d.to_u32())
+                } else {
+                    .None
+                }
+                let msg_attrs = if item.opt_field("MessageAttributes")? is .Some(mc) {
+                    decode_message_attributes_cursor(mc)?
+                } else {
+                    Map.new()
+                }
+                let group_id = item.opt_str("MessageGroupId")?
+                let dedup_id = item.opt_str("MessageDeduplicationId")?
+                entries.push(SendBatchEntryInput {
+                    id,
+                    body: body_str,
+                    delay_seconds: delay,
+                    message_attributes: msg_attrs,
+                    message_group_id: group_id,
+                    message_deduplication_id: dedup_id,
+                })
+            }
+        }
+        return .SendMessageBatch { queue_url, entries }
+    }
+    if action == "ReceiveMessage" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let max_msgs = root.u64_or("MaxNumberOfMessages", 1u64)?.to_u32()
+        let vis: Option<u32> = if root.opt_u64("VisibilityTimeout")? is .Some(v) {
+            .Some(v.to_u32())
+        } else {
+            .None
+        }
+        let wait: Option<u32> = if root.opt_u64("WaitTimeSeconds")? is .Some(w) {
+            .Some(w.to_u32())
+        } else {
+            .None
+        }
+        let attr_names = if root.opt_field("AttributeNames")? is .Some(ac) {
+            decode_str_vec(ac)?
+        } else if root.opt_field("MessageSystemAttributeNames")? is .Some(ac) {
+            decode_str_vec(ac)?
+        } else {
+            []
+        }
+        let msg_attr_names = if root.opt_field("MessageAttributeNames")? is .Some(mc) {
+            decode_str_vec(mc)?
+        } else {
+            []
+        }
+        return .ReceiveMessage(ReceiveMessageInput {
+            queue_url,
+            max_number_of_messages: max_msgs,
+            visibility_timeout: vis,
+            wait_time_seconds: wait,
+            attribute_names: attr_names,
+            message_attribute_names: msg_attr_names,
+        })
+    }
+    if action == "DeleteMessage" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let receipt_handle = root.str_or("ReceiptHandle", "")?
+        return .DeleteMessage { queue_url, receipt_handle }
+    }
+    if action == "DeleteMessageBatch" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let entries: Vec<DeleteBatchEntryInput> = []
+        if root.opt_field("Entries")? is .Some(ec) {
+            let cur = ec
+            while cur.next_elem()? is .Some(item) {
+                let id = item.str_or("Id", "")?
+                let receipt_handle = item.str_or("ReceiptHandle", "")?
+                entries.push(DeleteBatchEntryInput { id, receipt_handle })
+            }
+        }
+        return .DeleteMessageBatch { queue_url, entries }
+    }
+    if action == "ChangeMessageVisibility" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let receipt_handle = root.str_or("ReceiptHandle", "")?
+        let vis = root.u64_or("VisibilityTimeout", 0u64)?.to_u32()
+        return .ChangeMessageVisibility { queue_url, receipt_handle, visibility_timeout: vis }
+    }
+    if action == "ChangeMessageVisibilityBatch" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let entries: Vec<VisibilityBatchEntryInput> = []
+        if root.opt_field("Entries")? is .Some(ec) {
+            let cur = ec
+            while cur.next_elem()? is .Some(item) {
+                let id = item.str_or("Id", "")?
+                let receipt_handle = item.str_or("ReceiptHandle", "")?
+                let vis = item.u64_or("VisibilityTimeout", 0u64)?.to_u32()
+                entries.push(VisibilityBatchEntryInput { id, receipt_handle, visibility_timeout: vis })
+            }
+        }
+        return .ChangeMessageVisibilityBatch { queue_url, entries }
+    }
+    if action == "GetQueueAttributes" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let attr_names = if root.opt_field("AttributeNames")? is .Some(ac) {
+            decode_str_vec(ac)?
+        } else {
+            []
+        }
+        return .GetQueueAttributes { queue_url, attribute_names: attr_names }
+    }
+    if action == "SetQueueAttributes" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let attrs = if root.opt_field("Attributes")? is .Some(ac) {
+            decode_str_map(ac)?
+        } else {
+            Map.new()
+        }
+        return .SetQueueAttributes { queue_url, attributes: attrs }
+    }
+    if action == "PurgeQueue" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        return .PurgeQueue { queue_url }
+    }
+
+    fail smq_core.sqs_bad_request("InvalidAction", "Unsupported action: $action")
+}
+
+pub fn decode_json_command(action: str, body: [u8]) -> SqsCommand fails { smq_core.SqsError } {
+    try {
+        decode_json_command_inner(action, body)?
+    } catch {
+        std.json.Bad { .. } => fail bad_json("Failed to parse JSON request")
+        smq_core.SqsError { code, message, status } => fail smq_core.sqs_error(code, message, status)
+    }
+}
+
+priv fn push_batch_errors_json(failed: Vec<BatchErrorEntry>, mut out: std.bytes.Bytes) {
+    out.push_byte('[')
+    for i in 0u64..failed.len() {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        let e = failed[i]
+        out.push_str("{\"Id\":")
+        std.json.push_str(mut out, e.id)
+        out.push_str(",\"SenderFault\":")
+        if e.sender_fault { out.push_str("true") } else { out.push_str("false") }
+        out.push_str(",\"Code\":")
+        std.json.push_str(mut out, e.code)
+        out.push_str(",\"Message\":")
+        std.json.push_str(mut out, e.message)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+pub fn encode_json_result(result: SqsResult, mut out: std.bytes.Bytes) {
+    match result {
+        .CreateQueue { queue_url } => {
+            out.push_str("{\"QueueUrl\":")
+            std.json.push_str(mut out, queue_url)
+            out.push_byte('}')
+        }
+        .GetQueueUrl { queue_url } => {
+            out.push_str("{\"QueueUrl\":")
+            std.json.push_str(mut out, queue_url)
+            out.push_byte('}')
+        }
+        .DeleteQueue => out.push_str("{}")
+        .DeleteMessage => out.push_str("{}")
+        .ChangeMessageVisibility => out.push_str("{}")
+        .SetQueueAttributes => out.push_str("{}")
+        .PurgeQueue => out.push_str("{}")
+        .ListQueues { queue_urls } => {
+            out.push_str("{\"QueueUrls\":[")
+            for i in 0u64..queue_urls.len() {
+                if i > 0u64 { out.push_byte(',') }
+                std.json.push_str(mut out, queue_urls[i])
+            }
+            out.push_str("]}")
+        }
+        .SendMessage(r) => {
+            out.push_str("{\"MessageId\":")
+            std.json.push_str(mut out, r.message_id)
+            out.push_str(",\"MD5OfMessageBody\":")
+            std.json.push_str(mut out, r.md5_of_body)
+            if !r.md5_of_attributes.is_empty() {
+                out.push_str(",\"MD5OfMessageAttributes\":")
+                std.json.push_str(mut out, r.md5_of_attributes)
+            }
+            if r.message_deduplication_id is .Some(did) && !did.is_empty() {
+                out.push_str(",\"MessageDeduplicationId\":")
+                std.json.push_str(mut out, did)
+            }
+            if r.message_group_id is .Some(gid) && !gid.is_empty() {
+                out.push_str(",\"MessageGroupId\":")
+                std.json.push_str(mut out, gid)
+            }
+            if r.sequence_number is .Some(seq) && !seq.is_empty() {
+                out.push_str(",\"SequenceNumber\":")
+                std.json.push_str(mut out, seq)
+            }
+            out.push_byte('}')
+        }
+        .SendMessageBatch { successful, failed } => {
+            out.push_str("{\"Successful\":[")
+            for i in 0u64..successful.len() {
+                if i > 0u64 { out.push_byte(',') }
+                let s = successful[i]
+                out.push_str("{\"Id\":")
+                std.json.push_str(mut out, s.id)
+                out.push_str(",\"MessageId\":")
+                std.json.push_str(mut out, s.message_id)
+                out.push_str(",\"MD5OfMessageBody\":")
+                std.json.push_str(mut out, s.md5_of_body)
+                if !s.md5_of_attributes.is_empty() {
+                    out.push_str(",\"MD5OfMessageAttributes\":")
+                    std.json.push_str(mut out, s.md5_of_attributes)
+                }
+                if s.sequence_number is .Some(seq) && !seq.is_empty() {
+                    out.push_str(",\"SequenceNumber\":")
+                    std.json.push_str(mut out, seq)
+                }
+                out.push_byte('}')
+            }
+            out.push_str("],\"Failed\":")
+            push_batch_errors_json(failed, mut out)
+            out.push_byte('}')
+        }
+        .ReceiveMessage { messages } => {
+            out.push_str("{\"Messages\":[")
+            for i in 0u64..messages.len() {
+                if i > 0u64 { out.push_byte(',') }
+                let m = messages[i]
+                out.push_str("{\"MessageId\":")
+                std.json.push_str(mut out, m.message_id)
+                out.push_str(",\"ReceiptHandle\":")
+                std.json.push_str(mut out, m.receipt_handle)
+                out.push_str(",\"MD5OfBody\":")
+                std.json.push_str(mut out, m.md5_of_body)
+                out.push_str(",\"MD5OfMessageBody\":")
+                std.json.push_str(mut out, m.md5_of_body)
+                if !m.md5_of_attributes.is_empty() {
+                    out.push_str(",\"MD5OfMessageAttributes\":")
+                    std.json.push_str(mut out, m.md5_of_attributes)
+                }
+                out.push_str(",\"Body\":")
+                std.json.push_str(mut out, m.body)
+                if m.attributes.len() > 0u64 {
+                    out.push_str(",\"Attributes\":")
+                    encode_str_map_json(m.attributes, mut out)
+                }
+                if m.message_attributes.len() > 0u64 {
+                    out.push_str(",\"MessageAttributes\":")
+                    encode_message_attributes_json(m.message_attributes, mut out)
+                }
+                if m.message_group_id is .Some(gid) && !gid.is_empty() {
+                    out.push_str(",\"MessageGroupId\":")
+                    std.json.push_str(mut out, gid)
+                }
+                if m.message_deduplication_id is .Some(did) && !did.is_empty() {
+                    out.push_str(",\"MessageDeduplicationId\":")
+                    std.json.push_str(mut out, did)
+                }
+                if m.sequence_number is .Some(seq) && !seq.is_empty() {
+                    out.push_str(",\"SequenceNumber\":")
+                    std.json.push_str(mut out, seq)
+                }
+                out.push_byte('}')
+            }
+            out.push_str("]}")
+        }
+        .DeleteMessageBatch { successful, failed } => {
+            out.push_str("{\"Successful\":[")
+            for i in 0u64..successful.len() {
+                if i > 0u64 { out.push_byte(',') }
+                out.push_str("{\"Id\":")
+                std.json.push_str(mut out, successful[i])
+                out.push_byte('}')
+            }
+            out.push_str("],\"Failed\":")
+            push_batch_errors_json(failed, mut out)
+            out.push_byte('}')
+        }
+        .ChangeMessageVisibilityBatch { successful, failed } => {
+            out.push_str("{\"Successful\":[")
+            for i in 0u64..successful.len() {
+                if i > 0u64 { out.push_byte(',') }
+                out.push_str("{\"Id\":")
+                std.json.push_str(mut out, successful[i])
+                out.push_byte('}')
+            }
+            out.push_str("],\"Failed\":")
+            push_batch_errors_json(failed, mut out)
+            out.push_byte('}')
+        }
+        .GetQueueAttributes { attributes } => {
+            out.push_str("{\"Attributes\":")
+            encode_str_map_json(attributes, mut out)
+            out.push_byte('}')
+        }
+    }
+}
+
+pub fn encode_json_error(err: smq_core.SqsError, mut out: std.bytes.Bytes) {
+    out.push_str("{\"__type\":")
+    std.json.push_str(mut out, "com.amazon.sqs.api#${err.code}")
+    out.push_str(",\"code\":")
+    std.json.push_str(mut out, err.code)
+    out.push_str(",\"message\":")
+    std.json.push_str(mut out, err.message)
+    out.push_byte('}')
+}
