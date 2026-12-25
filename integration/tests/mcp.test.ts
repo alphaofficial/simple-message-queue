@@ -151,6 +151,12 @@ describe("MCP Server (POST /mcp)", () => {
       expect(getQ.isError).toBe(false);
       expect(getQ.parsed.name).toBe(stdName);
       expect(getQ.parsed.fifo).toBe(false);
+      expect(getQ.parsed.content_based_deduplication).toBe(false);
+
+      const getFifo = await callTool("get_queue", { queue_name: fifoName });
+      expect(getFifo.isError).toBe(false);
+      expect(getFifo.parsed.fifo).toBe(true);
+      expect(getFifo.parsed.content_based_deduplication).toBe(true);
 
       // Send message to standard queue
       const sent = await callTool("send_message", {
@@ -165,6 +171,10 @@ describe("MCP Server (POST /mcp)", () => {
       expect(peek.isError).toBe(false);
       expect(peek.parsed.count).toBe(1);
       expect(peek.parsed.messages[0].state).toBe("available");
+
+      const resTemplates = await mcpRaw({ jsonrpc: "2.0", id: 19, method: "resources/templates/list" });
+      expect(resTemplates.status).toBe(200);
+      expect(resTemplates.json.result.resourceTemplates[0].uriTemplate).toBe("smq://queues/{queue_name}");
 
       // Read MCP resources
       const resList = await mcpRaw({ jsonrpc: "2.0", id: 20, method: "resources/list" });
@@ -255,6 +265,10 @@ describe("MCP Server (POST /mcp)", () => {
 
       const dlqPeek = await callTool("peek_messages", { queue_name: dlqName });
       expect(dlqPeek.parsed.count).toBe(1);
+
+      const dlqInfo = await callTool("get_queue", { queue_name: dlqName });
+      expect(dlqInfo.isError).toBe(false);
+      expect(dlqInfo.parsed.source_queue).toBe(srcName);
 
       // Redrive via MCP tool
       const redrive = await callTool("redrive_dlq", { dlq_name: dlqName });
