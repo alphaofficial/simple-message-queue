@@ -118,7 +118,7 @@ claude mcp add --transport http smq http://localhost:8080/mcp \
   --header "Authorization: Bearer YOUR_KEY_ID:YOUR_SECRET"
 ```
 
-**Cursor / VS Code / Windsurf (`mcp.json`)**
+**Cursor / Windsurf (`.cursor/mcp.json`)**
 
 ```json
 {
@@ -134,14 +134,59 @@ claude mcp add --transport http smq http://localhost:8080/mcp \
 }
 ```
 
+**VS Code (`.vscode/mcp.json`)**
+
+```json
+{
+  "servers": {
+    "simple-message-queue": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer ${input:smq_token}"
+      }
+    }
+  },
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "smq_token",
+      "description": "Simple MQ Access Key (KEY_ID:SECRET)",
+      "password": true
+    }
+  ]
+}
+```
+
 ### 3. Starter Prompts
 
-- **Inspect queues:** `"List all queues in Simple MQ and flag any with messages in flight or sitting in a dead-letter queue."`
-- **Debug without consuming:** `"Peek the latest 10 messages in orders-dlq, summarize why they look malformed, and don't consume them."`
-- **Replay failed jobs:** `"Redrive up to 20 messages from orders-dlq back to its source queue and confirm the new queue depth."`
-- **Provision & smoke-test:** `"Create a FIFO queue called billing-events.fifo with content-based deduplication, send a test event in group 'smoke', receive it, and delete it."`
+```txt
+List all queues in Simple MQ and flag any with messages in flight or sitting in a dead-letter queue.
+```
 
-### 4. Tools & Resources
+```txt
+Peek the latest 10 messages in orders-dlq, summarize why they failed, and do not consume them.
+```
+
+```txt
+Redrive up to 20 messages from orders-dlq back to its source queue and report the updated queue depth.
+```
+
+```txt
+Create a FIFO queue called billing-events.fifo with content-based deduplication, send a test event in group "smoke", receive it, and delete it.
+```
+
+### 4. Agent Rules (`CLAUDE.md` / Cursor Rules)
+
+Add this snippet to your project's `CLAUDE.md` or Cursor Rules so your agent uses Simple MQ safely:
+
+```markdown
+- Use the `simple-message-queue` MCP server to inspect queues and debug messages.
+- Prefer `peek_messages` over `receive_messages` when investigating failures so messages stay visible to live workers.
+- Always confirm before calling `purge_queue` or `delete_queue`.
+```
+
+### 5. Tools & Resources
 
 | Tool | Purpose | Mode |
 |---|---|---|
