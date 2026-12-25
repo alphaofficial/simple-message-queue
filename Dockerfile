@@ -2,7 +2,7 @@
 FROM debian:bookworm-slim AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl clang lld && rm -rf /var/lib/apt/lists/*
+    ca-certificates curl git clang lld && rm -rf /var/lib/apt/lists/*
 
 # Install Blood toolchain
 ARG BLOOD_VERSION=0.0.19
