@@ -1,0 +1,112 @@
+namespace smq_server;
+
+pub struct ServerConfig {
+    pub port: u16
+    pub base_url: str
+    pub storage_adapter: str
+    pub sqlite_db_path: str
+    pub database_url: str
+    pub postgres_host: str
+    pub postgres_port: u16
+    pub postgres_user: str
+    pub postgres_password: str
+    pub postgres_db: str
+    pub postgres_schema: str
+    pub scylla_endpoint: str
+    pub scylla_access_key: str
+    pub scylla_secret_key: str
+    pub scylla_region: str
+    pub scylla_table_prefix: str
+    pub admin_username: str
+    pub admin_password: str
+    pub auth_mode: str
+    pub dev_reload: bool
+}
+
+priv fn env_or(key: str, default_val: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(key) is .Some(v) && !v.is_empty() {
+        v
+    } else {
+        default_val.clone()
+    }
+}
+
+priv fn load_dotenv_map() -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    let content = try {
+        std.sys.Fs.read_text(".env")?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return out
+    }
+    let lines = content.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let eq = try { line.find("=")? } catch { NotFound => continue }
+        let k = line[0..eq].clone().trim()
+        let raw_v = line[eq + 1..line.len()].clone().trim()
+        let v = if raw_v.len() >= 2u64 && ((raw_v.starts_with("\"") && raw_v.ends_with("\"")) || (raw_v.starts_with("'") && raw_v.ends_with("'"))) {
+            raw_v[1..raw_v.len() - 1].clone()
+        } else {
+            raw_v
+        }
+        if !k.is_empty() {
+            out.insert(move k, move v)
+        }
+    }
+    out
+}
+
+priv fn cfg_get(dotenv: Map<str, str>, key: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(key) is .Some(v) && !v.is_empty() {
+        return v
+    }
+    if dotenv.get_cloned(key) is .Some(v) && !v.is_empty() {
+        return v
+    }
+    fallback.clone()
+}
+
+pub fn load_config() -> ServerConfig needs { std.sys.Env, std.sys.Fs } {
+    let dotenv = load_dotenv_map()
+    let port_str = cfg_get(dotenv, "PORT", "8080")
+    let port_u64 = try { std.num.parse_u64(port_str)? } catch { std.Malformed { .. } | std.Overflow { .. } => 8080u64 }
+    let port = port_u64.to_u16()
+
+    let base_url_raw = cfg_get(dotenv, "BASE_URL", "")
+    let base_url = if base_url_raw.is_empty() {
+        "http://localhost:${port}"
+    } else if base_url_raw.ends_with("/") {
+        base_url_raw[0..base_url_raw.len() - 1].clone()
+    } else {
+        base_url_raw
+    }
+
+    let pg_port_str = cfg_get(dotenv, "POSTGRES_PORT", "5432")
+    let pg_port = (try { std.num.parse_u64(pg_port_str)? } catch { std.Malformed { .. } | std.Overflow { .. } => 5432u64 }).to_u16()
+
+    ServerConfig {
+        port,
+        base_url,
+        storage_adapter: cfg_get(dotenv, "STORAGE_ADAPTER", "sqlite"),
+        sqlite_db_path: cfg_get(dotenv, "SQLITE_DB_PATH", "./smq.db"),
+        database_url: cfg_get(dotenv, "DATABASE_URL", ""),
+        postgres_host: cfg_get(dotenv, "POSTGRES_HOST", "localhost"),
+        postgres_port: pg_port,
+        postgres_user: cfg_get(dotenv, "POSTGRES_USER", ""),
+        postgres_password: cfg_get(dotenv, "POSTGRES_PASSWORD", ""),
+        postgres_db: cfg_get(dotenv, "POSTGRES_DB", ""),
+        postgres_schema: cfg_get(dotenv, "POSTGRES_SCHEMA", "smq"),
+        scylla_endpoint: cfg_get(dotenv, "SCYLLA_ENDPOINT", cfg_get(dotenv, "DYNAMODB_ENDPOINT", "http://localhost:8000")),
+        scylla_access_key: cfg_get(dotenv, "SCYLLA_ACCESS_KEY", cfg_get(dotenv, "DYNAMODB_ACCESS_KEY", "")),
+        scylla_secret_key: cfg_get(dotenv, "SCYLLA_SECRET_KEY", cfg_get(dotenv, "DYNAMODB_SECRET_KEY", "")),
+        scylla_region: cfg_get(dotenv, "SCYLLA_REGION", cfg_get(dotenv, "AWS_REGION", "us-east-1")),
+        scylla_table_prefix: cfg_get(dotenv, "SCYLLA_TABLE_PREFIX", "smq_"),
+        admin_username: cfg_get(dotenv, "ADMIN_USERNAME", ""),
+        admin_password: cfg_get(dotenv, "ADMIN_PASSWORD", ""),
+        auth_mode: cfg_get(dotenv, "SMQ_AUTH_MODE", "auto"),
+        dev_reload: cfg_get(dotenv, "SMQ_DEV", "") == "1" || cfg_get(dotenv, "SMQ_DEV", "") == "true",
+    }
+}

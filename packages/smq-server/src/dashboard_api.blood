@@ -1,0 +1,710 @@
+namespace smq_server;
+
+pub struct Templates {
+    pub login_html: str
+    pub dashboard_html: str
+    pub queue_details_html: str
+}
+
+pub fn load_templates() -> Templates needs { std.sys.Fs } {
+    let login = try { std.sys.Fs.read_text("src/templates/login.html")? } catch { _ => "<h1>Login template missing</h1>" }
+    let dash = try { std.sys.Fs.read_text("src/templates/dashboard.html")? } catch { _ => "<h1>Dashboard template missing</h1>" }
+    Templates {
+        login_html: login,
+        dashboard_html: dash.clone(),
+        queue_details_html: dash,
+    }
+}
+
+priv const DEV_HMR_SCRIPT: str = "<script>(function(){const p=location.pathname==='/login'?'login':'dashboard';const es=new EventSource('/__dev/events/'+p);es.addEventListener('css',async()=>{const r=await fetch('/__dev/css/'+p,{cache:'no-store'});if(r.ok){const s=document.querySelector('style');if(s)s.textContent=await r.text();}});es.addEventListener('hmr',async()=>{const r=await fetch('/__dev/hmr/'+p,{cache:'no-store'});if(!r.ok)return;const d=await r.json();const readerTop=document.getElementById('reader')?.scrollTop||0;const treeTop=document.getElementById('sidebarTree')?.scrollTop||0;const tblLefts=Array.from(document.querySelectorAll('.tbl-wrap')).map(e=>e.scrollLeft);const openModals=['cmdPalette','createModal','inspectModal'].filter(id=>{const el=document.getElementById(id);return el&&!el.hidden;});const inputs={};document.querySelectorAll('input[id],textarea[id],select[id]').forEach(el=>{inputs[el.id]={v:el.value,c:el.checked};});const ae=document.activeElement;const foc=ae&&ae.id?{id:ae.id,s:ae.selectionStart,e:ae.selectionEnd}:null;if(window.__SMQ_DISPOSE__)window.__SMQ_DISPOSE__();const st=document.querySelector('style');if(st&&d.css!=null)st.textContent=d.css;if(d.html!=null){const root=document.getElementById('app-root');if(root)root.innerHTML=d.html;}window.__SMQ_HMR__=true;try{if(d.js)(new Function(d.js))();}finally{window.__SMQ_HMR__=false;}openModals.forEach(id=>{const el=document.getElementById(id);if(el)el.hidden=false;});Object.entries(inputs).forEach(([id,val])=>{const el=document.getElementById(id);if(!el)return;if(el.type==='checkbox')el.checked=val.c;else el.value=val.v;});const nr=document.getElementById('reader');if(nr)nr.scrollTop=readerTop;const nt=document.getElementById('sidebarTree');if(nt)nt.scrollTop=treeTop;document.querySelectorAll('.tbl-wrap').forEach((e,i)=>{if(tblLefts[i])e.scrollLeft=tblLefts[i];});if(foc){const el=document.getElementById(foc.id);if(el){el.focus();try{if(foc.s!=null)el.setSelectionRange(foc.s,foc.e);}catch{}}}});})();</script>"
+
+priv fn template_path_for(page: str) -> str {
+    if page == "login" { "src/templates/login.html" } else { "src/templates/dashboard.html" }
+}
+
+priv fn extract_tag_inner(raw: str, open_tag: str, close_tag: str) -> str {
+    let start = try { raw.find(open_tag)? } catch { NotFound => return "" }
+    let after = raw[start + open_tag.len()..raw.len()].clone()
+    let end = try { after.find(close_tag)? } catch { NotFound => return "" }
+    after[0..end].clone()
+}
+
+priv fn split_template_parts(raw: str) -> (str, str, str) {
+    let css = extract_tag_inner(raw, "<style>", "</style>")
+    let html = extract_tag_inner(raw, "<div id=\"app-root\">", "</div><!--/app-root-->")
+    let js = extract_tag_inner(raw, "<script>", "</script>")
+    (css, html, js)
+}
+
+pub fn dev_template_hashes(page: str) -> (str, str) needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text(template_path_for(page))? } catch { _ => "" }
+    let (css, html, js) = split_template_parts(raw)
+    let rest = "${html}\n---\n${js}"
+    (smq_core.md5_hex(std.bytes.of_str(css)), smq_core.md5_hex(std.bytes.of_str(rest)))
+}
+
+pub fn render_template_html(cfg: ServerConfig, cached: str, path: str) -> str needs { std.sys.Fs } {
+    if !cfg.dev_reload {
+        return cached.clone()
+    }
+    let raw = try { std.sys.Fs.read_text(path)? } catch { _ => cached.clone() }
+    let pos = try { raw.find("</body>")? } catch { NotFound => return raw }
+    let head = raw[0..pos].clone()
+    let tail = raw[pos..raw.len()].clone()
+    "${head}${DEV_HMR_SCRIPT}${tail}"
+}
+
+pub fn handle_dev_css(cfg: ServerConfig, page: str) -> http.Response needs { std.sys.Fs } {
+    if !cfg.dev_reload {
+        return json_error(404u16, "Not found")
+    }
+    let raw = try { std.sys.Fs.read_text(template_path_for(page))? } catch { _ => "" }
+    let (css, _, _) = split_template_parts(raw)
+    http.Response.text(200u16, css)
+        .with_content_type("text/css; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}
+
+pub fn handle_dev_hmr(cfg: ServerConfig, page: str) -> http.Response needs { std.sys.Fs } {
+    if !cfg.dev_reload {
+        return json_error(404u16, "Not found")
+    }
+    let raw = try { std.sys.Fs.read_text(template_path_for(page))? } catch { _ => "" }
+    let (css, html, js) = split_template_parts(raw)
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 64u64)
+    out.push_str("{\"css\":")
+    std.json.push_str(mut out, css)
+    out.push_str(",\"html\":")
+    std.json.push_str(mut out, html)
+    out.push_str(",\"js\":")
+    std.json.push_str(mut out, js)
+    out.push_byte('}')
+    json_response(200u16, out.to_str() ?? "{}")
+        .with_header("Cache-Control", "no-store")
+}
+
+pub fn json_response(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("application/json")
+}
+
+pub fn html_response(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("text/html; charset=utf-8")
+}
+
+pub fn json_error(status: u16, msg: str) -> http.Response {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    out.push_str("{\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_byte('}')
+    json_response(status, out.to_str() ?? "{\"error\":\"internal\"}")
+}
+
+pub fn handle_health() -> http.Response needs { smq_core.SmqStorage } {
+    let ok = try {
+        let _ = smq_core.SmqStorage.list_queues("")?
+        true
+    } catch {
+        _ => false
+    }
+    if ok {
+        json_response(200u16, "{\"status\":\"healthy\",\"service\":\"simple-message-queue\",\"runtime\":\"blood\"}")
+    } else {
+        json_response(503u16, "{\"status\":\"unhealthy\",\"error\":\"database connection failed\"}")
+    }
+}
+
+pub fn handle_login_get(cfg: ServerConfig, tmpl: Templates) -> http.Response needs { std.sys.Fs } {
+    if cfg.admin_username.is_empty() || cfg.admin_password.is_empty() {
+        return html_response(
+            503u16,
+            "<!DOCTYPE html><html><head><title>SMQ - Setup Required</title></head><body style=\"font-family:system-ui;background:#090d16;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh\"><div style=\"max-width:460px;padding:32px;background:#111827;border:1px solid #1f2937;border-radius:12px\"><h2>Admin Credentials Not Configured</h2><p>Set <code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code> environment variables and restart SMQ.</p></div></body></html>",
+        )
+    }
+    html_response(200u16, render_template_html(cfg, tmpl.login_html, "src/templates/login.html"))
+}
+
+pub fn handle_login_post(
+    req: http.Request,
+    cfg: ServerConfig,
+    sessions: SessionStore,
+    now_ms: i64,
+) -> http.Response needs { std.sys.Random } {
+    if cfg.admin_username.is_empty() || cfg.admin_password.is_empty() {
+        return json_error(503u16, "Admin credentials not configured")
+    }
+
+    let ct = req.header("Content-Type") ?? ""
+    let body = req.body_bytes()
+
+    let (username, password) = if ct.contains("application/json") {
+        let c = std.json.Cursor.new(body)
+        let u = try { c.str_or("username", "")? } catch { std.json.Bad { .. } => "" }
+        let p = try { c.str_or("password", "")? } catch { std.json.Bad { .. } => "" }
+        (u, p)
+    } else if ct.contains("multipart/form-data") {
+        // Parse simple multipart form fields username & password
+        let raw = std.text.from_utf8_slice(body) ?? ""
+        (extract_multipart_field(raw, "username"), extract_multipart_field(raw, "password"))
+    } else {
+        let form = smq_protocol.parse_form_urlencoded(body)
+        (form.get_cloned("username") ?? "", form.get_cloned("password") ?? "")
+    }
+
+    let user_ok = smq_core.constant_time_eq(std.bytes.of_str(username), std.bytes.of_str(cfg.admin_username))
+    let pass_ok = smq_core.constant_time_eq(std.bytes.of_str(password), std.bytes.of_str(cfg.admin_password))
+    if !user_ok || !pass_ok {
+        return json_error(401u16, "Invalid username or password")
+    }
+
+    let token = sessions.create_session(now_ms)
+    let cookie = "sqs_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
+    json_response(200u16, "{\"success\":true}").with_header("Set-Cookie", cookie)
+}
+
+priv fn extract_multipart_field(raw: str, name: str) -> str {
+    let needle = "name=\"${name}\""
+    let pos = try { raw.find(needle)? } catch { NotFound => return "" }
+    let after = raw[pos + needle.len()..raw.len()].clone()
+    let sep = try { after.find("\r\n\r\n")? } catch { NotFound => return "" }
+    let val_start = after[sep + 4..after.len()].clone()
+    let end = try { val_start.find("\r\n--")? } catch { NotFound => val_start.len() }
+    val_start[0..end].clone()
+}
+
+pub fn handle_logout_post(req: http.Request, sessions: SessionStore) -> http.Response {
+    if extract_cookie(req, "sqs_session") is .Some(tok) {
+        sessions.revoke(tok)
+    }
+    http.Response.empty(303u16)
+        .with_header("Location", "/login")
+        .with_header("Set-Cookie", "sqs_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+pub fn is_dashboard_authenticated(req: http.Request, cfg: ServerConfig, sessions: SessionStore, now_ms: i64) -> bool {
+    if cfg.admin_username.is_empty() || cfg.admin_password.is_empty() {
+        return false
+    }
+    let .Some(tok) = extract_cookie(req, "sqs_session") else { return false }
+    sessions.is_valid(tok, now_ms)
+}
+
+pub fn handle_api_status(cfg: ServerConfig, started_ms: i64, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let queues = try {
+        smq_core.SmqStorage.list_queues("")?
+    } catch {
+        _ => return json_error(500u16, "Failed to list queues")
+    }
+
+    let total_available = 0u64
+    let total_inflight = 0u64
+    let total_delayed = 0u64
+
+    let qbuf = std.bytes.Bytes.with_capacity(512u64)
+    qbuf.push_byte('[')
+    for i in 0u64..queues.len() {
+        if i > 0u64 { qbuf.push_byte(',') }
+        let q = queues[i]
+        let stats = try {
+            smq_core.SmqStorage.get_queue_stats(q.name, now_ms)?
+        } catch {
+            _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
+        }
+        total_available += stats.available
+        total_inflight += stats.in_flight
+        total_delayed += stats.delayed
+        let qtotal = stats.available + stats.in_flight + stats.delayed
+
+        qbuf.push_str("{\"name\":")
+        std.json.push_str(mut qbuf, q.name)
+        qbuf.push_str(",\"url\":")
+        std.json.push_str(mut qbuf, q.url)
+        qbuf.push_str(",\"fifoQueue\":")
+        qbuf.push_str(if q.fifo_queue { "true" } else { "false" })
+        qbuf.push_str(",\"contentBasedDeduplication\":")
+        qbuf.push_str(if q.content_based_deduplication { "true" } else { "false" })
+        qbuf.push_str(",\"visibilityTimeout\":")
+        qbuf.push_u64(q.visibility_timeout_seconds.to_u64())
+        qbuf.push_str(",\"delaySeconds\":")
+        qbuf.push_u64(q.delay_seconds.to_u64())
+        qbuf.push_str(",\"retentionPeriod\":")
+        qbuf.push_u64(q.message_retention_period.to_u64())
+        qbuf.push_str(",\"maxReceiveCount\":")
+        qbuf.push_u64(q.max_receive_count.to_u64())
+        qbuf.push_str(",\"deadLetterQueueName\":")
+        if q.dead_letter_queue_name is .Some(d) {
+            std.json.push_str(mut qbuf, d)
+        } else {
+            qbuf.push_str("null")
+        }
+        qbuf.push_str(",\"availableMessages\":")
+        qbuf.push_u64(stats.available)
+        qbuf.push_str(",\"inFlightMessages\":")
+        qbuf.push_u64(stats.in_flight)
+        qbuf.push_str(",\"delayedMessages\":")
+        qbuf.push_u64(stats.delayed)
+        qbuf.push_str(",\"totalMessages\":")
+        qbuf.push_u64(qtotal)
+        qbuf.push_str(",\"createdAtMs\":")
+        qbuf.push_i64(q.created_at_ms)
+        qbuf.push_byte('}')
+    }
+    qbuf.push_byte(']')
+
+    let uptime_s = if now_ms > started_ms { ((now_ms - started_ms) / 1000).to_u64() } else { 0u64 }
+    let out = std.bytes.Bytes.with_capacity(qbuf.len() + 256u64)
+    out.push_str("{\"totalQueues\":")
+    out.push_u64(queues.len())
+    out.push_str(",\"totalMessages\":")
+    out.push_u64(total_available + total_inflight + total_delayed)
+    out.push_str(",\"availableMessages\":")
+    out.push_u64(total_available)
+    out.push_str(",\"messagesInFlight\":")
+    out.push_u64(total_inflight)
+    out.push_str(",\"messagesDelayed\":")
+    out.push_u64(total_delayed)
+    out.push_str(",\"storageAdapter\":")
+    std.json.push_str(mut out, cfg.storage_adapter)
+    out.push_str(",\"authMode\":")
+    std.json.push_str(mut out, cfg.auth_mode)
+    out.push_str(",\"baseUrl\":")
+    std.json.push_str(mut out, cfg.base_url)
+    out.push_str(",\"uptimeSeconds\":")
+    out.push_u64(uptime_s)
+    out.push_str(",\"queues\":")
+    out.push_bytes(qbuf.view_of())
+    out.push_str(",\"timestampMs\":")
+    out.push_i64(now_ms)
+    out.push_byte('}')
+
+    json_response(200u16, out.to_str() ?? "{}")
+}
+
+pub fn handle_api_list_queues(now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let queues = try {
+        smq_core.SmqStorage.list_queues("")?
+    } catch {
+        _ => return json_error(500u16, "Failed to list queues")
+    }
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"queues\":[")
+    for i in 0u64..queues.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let q = queues[i]
+        let stats = try {
+            smq_core.SmqStorage.get_queue_stats(q.name, now_ms)?
+        } catch {
+            _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
+        }
+        out.push_str("{\"name\":")
+        std.json.push_str(mut out, q.name)
+        out.push_str(",\"url\":")
+        std.json.push_str(mut out, q.url)
+        out.push_str(",\"fifoQueue\":")
+        out.push_str(if q.fifo_queue { "true" } else { "false" })
+        out.push_str(",\"availableMessages\":")
+        out.push_u64(stats.available)
+        out.push_str(",\"inFlightMessages\":")
+        out.push_u64(stats.in_flight)
+        out.push_str(",\"delayedMessages\":")
+        out.push_u64(stats.delayed)
+        out.push_str(",\"deadLetterQueueName\":")
+        if q.dead_letter_queue_name is .Some(d) {
+            std.json.push_str(mut out, d)
+        } else {
+            out.push_str("null")
+        }
+        out.push_str(",\"createdAtMs\":")
+        out.push_i64(q.created_at_ms)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    json_response(200u16, out.to_str() ?? "{\"queues\":[]}")
+}
+
+pub fn handle_api_create_queue(req: http.Request, engine: smq_engine.SmqEngine) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let qname = try { c.str_or("queueName", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
+    let attrs = try {
+        if c.opt_field("attributes")? is .Some(ac) {
+            smq_protocol.decode_str_map(ac)?
+        } else {
+            Map.new()
+        }
+    } catch {
+        std.json.Bad { .. } => Map.new()
+    }
+    let res = try {
+        smq_engine.execute(engine, .CreateQueue { name: qname, attributes: attrs })?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+    let url = match res {
+        .CreateQueue { queue_url } => queue_url
+        _ => ""
+    }
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("{\"success\":true,\"queueUrl\":")
+    std.json.push_str(mut out, url)
+    out.push_byte('}')
+    json_response(200u16, out.to_str() ?? "{\"success\":true}")
+}
+
+pub fn handle_api_delete_queue(qname: str, engine: smq_engine.SmqEngine) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    try {
+        let _ = smq_engine.execute(engine, .DeleteQueue { queue_url: "${engine.base_url}/${qname}" })?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+    json_response(200u16, "{\"success\":true}")
+}
+
+pub fn handle_api_send_message(req: http.Request, engine: smq_engine.SmqEngine) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let qname = try { c.str_or("queueName", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
+    let body = try { c.str_or("messageBody", "")? } catch { std.json.Bad { .. } => "" }
+    let delay: Option<u32> = try {
+        if c.opt_u64("delaySeconds")? is .Some(d) { .Some(d.to_u32()) } else { .None }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let group_id = try { c.opt_str("messageGroupId")? } catch { std.json.Bad { .. } => .None }
+    let dedup_id = try { c.opt_str("messageDeduplicationId")? } catch { std.json.Bad { .. } => .None }
+    let msg_attrs = try {
+        if c.opt_field("messageAttributes")? is .Some(mc) {
+            smq_protocol.decode_message_attributes_cursor(mc)?
+        } else {
+            Map.new()
+        }
+    } catch {
+        std.json.Bad { .. } => Map.new()
+    }
+
+    let res = try {
+        smq_engine.execute(engine, .SendMessage(smq_protocol.SendMessageInput {
+            queue_url: "${engine.base_url}/${qname}",
+            body,
+            delay_seconds: delay,
+            message_attributes: msg_attrs,
+            message_group_id: group_id,
+            message_deduplication_id: dedup_id,
+        }))?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+
+    match res {
+        .SendMessage(o) => {
+            let out = std.bytes.Bytes.with_capacity(160u64)
+            out.push_str("{\"success\":true,\"messageId\":")
+            std.json.push_str(mut out, o.message_id)
+            out.push_str(",\"md5OfBody\":")
+            std.json.push_str(mut out, o.md5_of_body)
+            if o.sequence_number is .Some(seq) {
+                out.push_str(",\"sequenceNumber\":")
+                std.json.push_str(mut out, seq)
+            }
+            out.push_byte('}')
+            json_response(200u16, out.to_str() ?? "{\"success\":true}")
+        }
+        _ => json_error(500u16, "Unexpected engine response")
+    }
+}
+
+pub fn handle_api_poll_messages(req: http.Request, engine: smq_engine.SmqEngine) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let qname = try { c.str_or("queueName", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
+    let max_msgs = (try { c.u64_or("maxMessages", 10u64)? } catch { std.json.Bad { .. } => 10u64 }).to_u32()
+    let wait_s: Option<u32> = try {
+        if c.opt_u64("waitTimeSeconds")? is .Some(w) { .Some(w.to_u32()) } else { .Some(0u32) }
+    } catch {
+        std.json.Bad { .. } => .Some(0u32)
+    }
+    let vis_s: Option<u32> = try {
+        if c.opt_u64("visibilityTimeout")? is .Some(v) { .Some(v.to_u32()) } else { .None }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+
+    let res = try {
+        smq_engine.execute(engine, .ReceiveMessage(smq_protocol.ReceiveMessageInput {
+            queue_url: "${engine.base_url}/${qname}",
+            max_number_of_messages: max_msgs,
+            visibility_timeout: vis_s,
+            wait_time_seconds: wait_s,
+            attribute_names: ["All"],
+            message_attribute_names: ["All"],
+        }))?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+
+    match res {
+        .ReceiveMessage { messages } => {
+            let out = std.bytes.Bytes.with_capacity(512u64)
+            out.push_str("{\"messages\":[")
+            for i in 0u64..messages.len() {
+                if i > 0u64 { out.push_byte(',') }
+                let m = messages[i]
+                out.push_str("{\"id\":")
+                std.json.push_str(mut out, m.message_id)
+                out.push_str(",\"receiptHandle\":")
+                std.json.push_str(mut out, m.receipt_handle)
+                out.push_str(",\"body\":")
+                std.json.push_str(mut out, m.body)
+                out.push_str(",\"md5OfBody\":")
+                std.json.push_str(mut out, m.md5_of_body)
+                out.push_str(",\"attributes\":")
+                smq_protocol.encode_str_map_json(m.attributes, mut out)
+                out.push_str(",\"messageAttributes\":")
+                smq_protocol.encode_message_attributes_json(m.message_attributes, mut out)
+                out.push_byte('}')
+            }
+            out.push_str("]}")
+            json_response(200u16, out.to_str() ?? "{\"messages\":[]}")
+        }
+        _ => json_error(500u16, "Unexpected engine response")
+    }
+}
+
+pub fn handle_api_delete_message(req: http.Request, engine: smq_engine.SmqEngine) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let qname = try { c.str_or("queueName", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
+    let rh = try { c.str_or("receiptHandle", "")? } catch { std.json.Bad { .. } => "" }
+    try {
+        let _ = smq_engine.execute(engine, .DeleteMessage { queue_url: "${engine.base_url}/${qname}", receipt_handle: rh })?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+    json_response(200u16, "{\"success\":true}")
+}
+
+pub fn handle_api_queue_messages(qname: str, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let msgs = try {
+        smq_core.SmqStorage.list_messages_for_dashboard(qname, 200u32)?
+    } catch {
+        _ => return json_error(500u16, "Failed to get messages")
+    }
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"messages\":[")
+    for i in 0u64..msgs.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let m = msgs[i]
+        let status = if m.available_at_ms > now_ms {
+            "delayed"
+        } else if m.visible_at_ms > now_ms {
+            "in_flight"
+        } else {
+            "available"
+        }
+        out.push_str("{\"id\":")
+        std.json.push_str(mut out, m.id)
+        out.push_str(",\"receiptHandle\":")
+        std.json.push_str(mut out, m.receipt_handle)
+        out.push_str(",\"body\":")
+        std.json.push_str(mut out, m.body)
+        out.push_str(",\"status\":")
+        std.json.push_str(mut out, status)
+        out.push_str(",\"receiveCount\":")
+        out.push_u64(m.receive_count.to_u64())
+        out.push_str(",\"md5OfBody\":")
+        std.json.push_str(mut out, m.md5_of_body)
+        out.push_str(",\"createdAtMs\":")
+        out.push_i64(m.created_at_ms)
+        out.push_str(",\"visibleAtMs\":")
+        out.push_i64(m.visible_at_ms)
+        if m.message_group_id is .Some(gid) {
+            out.push_str(",\"messageGroupId\":")
+            std.json.push_str(mut out, gid)
+        }
+        if m.sequence_number is .Some(seq) {
+            out.push_str(",\"sequenceNumber\":")
+            std.json.push_str(mut out, seq)
+        }
+        out.push_str(",\"messageAttributes\":")
+        smq_protocol.encode_message_attributes_json(m.message_attributes, mut out)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    json_response(200u16, out.to_str() ?? "{\"messages\":[]}")
+}
+
+pub fn handle_api_queue_attributes(qname: str, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let q_opt = try { smq_core.SmqStorage.get_queue(qname)? } catch { _ => return json_error(500u16, "Failed to get queue") }
+    let .Some(q) = q_opt else { return json_error(404u16, "Queue not found") }
+    let stats = try { smq_core.SmqStorage.get_queue_stats(qname, now_ms)? } catch { _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 } }
+    let source_q: Option<str> = try { .Some(smq_core.SmqStorage.get_source_queue_for_dlq(qname)?) } catch { _ => .None }
+
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"name\":")
+    std.json.push_str(mut out, q.name)
+    out.push_str(",\"url\":")
+    std.json.push_str(mut out, q.url)
+    out.push_str(",\"arn\":")
+    std.json.push_str(mut out, "arn:aws:sqs:us-east-1:123456789012:${q.name}")
+    out.push_str(",\"fifoQueue\":")
+    out.push_str(if q.fifo_queue { "true" } else { "false" })
+    out.push_str(",\"contentBasedDeduplication\":")
+    out.push_str(if q.content_based_deduplication { "true" } else { "false" })
+    out.push_str(",\"visibilityTimeout\":")
+    out.push_u64(q.visibility_timeout_seconds.to_u64())
+    out.push_str(",\"messageRetentionPeriod\":")
+    out.push_u64(q.message_retention_period.to_u64())
+    out.push_str(",\"delaySeconds\":")
+    out.push_u64(q.delay_seconds.to_u64())
+    out.push_str(",\"receiveMessageWaitTimeSeconds\":")
+    out.push_u64(q.receive_message_wait_time_seconds.to_u64())
+    out.push_str(",\"maxReceiveCount\":")
+    out.push_u64(q.max_receive_count.to_u64())
+    out.push_str(",\"deadLetterQueueName\":")
+    if q.dead_letter_queue_name is .Some(d) { std.json.push_str(mut out, d) } else { out.push_str("null") }
+    out.push_str(",\"sourceQueueName\":")
+    if source_q is .Some(sq) { std.json.push_str(mut out, sq) } else { out.push_str("null") }
+    out.push_str(",\"availableMessages\":")
+    out.push_u64(stats.available)
+    out.push_str(",\"inFlightMessages\":")
+    out.push_u64(stats.in_flight)
+    out.push_str(",\"delayedMessages\":")
+    out.push_u64(stats.delayed)
+    out.push_str(",\"totalMessages\":")
+    out.push_u64(stats.available + stats.in_flight + stats.delayed)
+    out.push_str(",\"createdAtMs\":")
+    out.push_i64(q.created_at_ms)
+    out.push_byte('}')
+    json_response(200u16, out.to_str() ?? "{}")
+}
+
+pub fn handle_api_update_queue_attributes(qname: str, req: http.Request, engine: smq_engine.SmqEngine) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let attrs = try {
+        if c.opt_field("attributes")? is .Some(ac) {
+            smq_protocol.decode_str_map(ac)?
+        } else {
+            smq_protocol.decode_str_map(c)?
+        }
+    } catch {
+        std.json.Bad { .. } => return json_error(400u16, "Invalid JSON")
+    }
+    try {
+        let _ = smq_engine.execute(engine, .SetQueueAttributes { queue_url: "${engine.base_url}/${qname}", attributes: attrs })?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+    json_response(200u16, "{\"success\":true}")
+}
+
+pub fn handle_api_purge_queue(qname: str, engine: smq_engine.SmqEngine) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    try {
+        let _ = smq_engine.execute(engine, .PurgeQueue { queue_url: "${engine.base_url}/${qname}" })?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+    json_response(200u16, "{\"success\":true}")
+}
+
+pub fn handle_api_redrive(dlq_name: str, req: http.Request, engine: smq_engine.SmqEngine, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let msg_id = try { c.str_or("messageId", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
+    let src = try { smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name)? } catch { _ => return json_error(404u16, "No source queue found for DLQ") }
+    let moved = try { smq_core.SmqStorage.redrive_messages(dlq_name, [msg_id], src.clone(), now_ms)? } catch { _ => return json_error(500u16, "Failed to redrive message") }
+    if moved > 0u64 {
+        engine.wait_hub.notify(src)
+    }
+    json_response(200u16, "{\"success\":true,\"moved\":${moved}}")
+}
+
+pub fn handle_api_redrive_batch(dlq_name: str, req: http.Request, engine: smq_engine.SmqEngine, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let ids = try {
+        if c.opt_field("messageIds")? is .Some(ic) {
+            smq_protocol.decode_str_vec(ic)?
+        } else {
+            []
+        }
+    } catch {
+        std.json.Bad { .. } => return json_error(400u16, "Invalid JSON")
+    }
+    let src = try { smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name)? } catch { _ => return json_error(404u16, "No source queue found for DLQ") }
+    let moved = try { smq_core.SmqStorage.redrive_messages(dlq_name, ids, src.clone(), now_ms)? } catch { _ => return json_error(500u16, "Failed to redrive messages") }
+    if moved > 0u64 {
+        engine.wait_hub.notify(src)
+    }
+    json_response(200u16, "{\"success\":true,\"moved\":${moved}}")
+}
+
+pub fn handle_api_create_access_key(req: http.Request, now_ms: i64) -> http.Response needs { smq_core.SmqStorage, std.sys.Random } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let name = try { c.str_or("name", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
+    let desc = try { c.str_or("description", "")? } catch { std.json.Bad { .. } => "" }
+    if name.is_empty() {
+        return json_error(400u16, "Name is required")
+    }
+    let key = smq_core.AccessKey {
+        access_key_id: generate_access_key_id(),
+        secret_access_key: generate_secret_access_key(),
+        name,
+        description: desc,
+        active: true,
+        created_at_ms: now_ms,
+        last_used_at_ms: .None,
+    }
+    try {
+        smq_core.SmqStorage.create_access_key(key.clone())?
+    } catch {
+        _ => return json_error(500u16, "Failed to create access key")
+    }
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"accessKeyId\":")
+    std.json.push_str(mut out, key.access_key_id)
+    out.push_str(",\"secretAccessKey\":")
+    std.json.push_str(mut out, key.secret_access_key)
+    out.push_str(",\"name\":")
+    std.json.push_str(mut out, key.name)
+    out.push_str(",\"description\":")
+    std.json.push_str(mut out, key.description)
+    out.push_str(",\"active\":true,\"createdAtMs\":")
+    out.push_i64(key.created_at_ms)
+    out.push_byte('}')
+    json_response(200u16, out.to_str() ?? "{}")
+}
+
+pub fn handle_api_list_access_keys() -> http.Response needs { smq_core.SmqStorage } {
+    let keys = try { smq_core.SmqStorage.list_access_keys()? } catch { _ => return json_error(500u16, "Failed to list access keys") }
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"accessKeys\":[")
+    for i in 0u64..keys.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let k = keys[i]
+        out.push_str("{\"accessKeyId\":")
+        std.json.push_str(mut out, k.access_key_id)
+        out.push_str(",\"name\":")
+        std.json.push_str(mut out, k.name)
+        out.push_str(",\"description\":")
+        std.json.push_str(mut out, k.description)
+        out.push_str(",\"active\":")
+        out.push_str(if k.active { "true" } else { "false" })
+        out.push_str(",\"createdAtMs\":")
+        out.push_i64(k.created_at_ms)
+        if k.last_used_at_ms is .Some(lu) {
+            out.push_str(",\"lastUsedAtMs\":")
+            out.push_i64(lu)
+        }
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    json_response(200u16, out.to_str() ?? "{\"accessKeys\":[]}")
+}
+
+pub fn handle_api_deactivate_access_key(req: http.Request) -> http.Response needs { smq_core.SmqStorage } {
+    let c = std.json.Cursor.new(req.body_bytes())
+    let id = try { c.str_or("accessKeyId", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
+    if id.is_empty() {
+        return json_error(400u16, "accessKeyId is required")
+    }
+    try { smq_core.SmqStorage.deactivate_access_key(id)? } catch { _ => return json_error(500u16, "Failed to deactivate access key") }
+    json_response(200u16, "{\"success\":true}")
+}
+
+pub fn handle_api_delete_access_key(id: str) -> http.Response needs { smq_core.SmqStorage } {
+    try { smq_core.SmqStorage.delete_access_key(id)? } catch { _ => return json_error(500u16, "Failed to delete access key") }
+    json_response(200u16, "{\"success\":true}")
+}

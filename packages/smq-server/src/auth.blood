@@ -1,0 +1,170 @@
+namespace smq_server;
+
+pub const SESSION_TTL_MS: i64 = 86400000
+
+pub linear struct SessionStore {
+    priv sessions: std.sync.Shared<std.sync.Mutex<Map<str, i64>>>
+}
+
+pub fn SessionStore.new() -> SessionStore {
+    SessionStore {
+        sessions: std.sync.Shared.new_mutex(Map.new()),
+    }
+}
+
+pub fn SessionStore.share(s: SessionStore) -> SessionStore {
+    SessionStore {
+        sessions: s.sessions.share(),
+    }
+}
+
+pub fn SessionStore.release(move s: SessionStore) {
+    let SessionStore { sessions } = s
+    std.sync.Shared.release_mutex(move sessions)
+}
+
+pub fn SessionStore.create_session(s: SessionStore, now_ms: i64) -> str needs { std.sys.Random } {
+    let raw = try { std.sys.Random.bytes(32u64)? } catch { std.os.Errno { .. } => [] }
+    let token = if raw.len() == 32u64 {
+        std.enc.hex_str(raw.view_of())
+    } else {
+        smq_engine.new_uuid_str()
+    }
+    std.sync.Shared.with_mutex(s.sessions) { mut map =>
+        map.insert(token.clone(), now_ms + SESSION_TTL_MS)
+    }
+    token
+}
+
+pub fn SessionStore.is_valid(s: SessionStore, token: str, now_ms: i64) -> bool {
+    if token.is_empty() {
+        return false
+    }
+    std.sync.Shared.with_mutex(s.sessions) { mut map =>
+        let .Some(exp) = map.get_cloned(token) else { return false }
+        if exp <= now_ms {
+            map.remove(token)
+            return false
+        }
+        true
+    }
+}
+
+pub fn SessionStore.revoke(s: SessionStore, token: str) {
+    if token.is_empty() {
+        return
+    }
+    std.sync.Shared.with_mutex(s.sessions) { mut map =>
+        map.remove(token)
+        ()
+    }
+}
+
+pub fn extract_cookie(req: http.Request, name: str) -> Option<str> {
+    let .Some(header) = req.header("Cookie") else { return .None }
+    let parts = header.split(";")
+    for i in 0u64..parts.len() {
+        let item = parts[i].trim()
+        let eq = try { item.find("=")? } catch { NotFound => continue }
+        let k = item[0..eq].clone().trim()
+        if k == name {
+            return .Some(item[eq + 1..item.len()].clone().trim())
+        }
+    }
+    .None
+}
+
+pub fn generate_access_key_id() -> str needs { std.sys.Random } {
+    let raw = try { std.sys.Random.bytes(8u64)? } catch { std.os.Errno { .. } => [] }
+    let hex_up = std.enc.hex_str_in(raw.view_of(), std.enc.Case.Upper)
+    "AKIA${hex_up}"
+}
+
+pub fn generate_secret_access_key() -> str needs { std.sys.Random } {
+    let raw = try { std.sys.Random.bytes(30u64)? } catch { std.os.Errno { .. } => [] }
+    std.enc.base64_str(raw.view_of(), std.enc.Base64.Standard)
+}
+
+pub fn verify_sqs_auth(
+    req: http.Request,
+    cfg: ServerConfig,
+    now_ms: i64,
+) -> () needs { smq_core.SmqStorage } fails { smq_core.SqsError } {
+    if cfg.auth_mode == "open" {
+        return
+    }
+
+    let auth_header = req.header("Authorization") ?? ""
+    if auth_header.is_empty() {
+        if cfg.auth_mode == "sigv4" {
+            fail smq_core.sqs_forbidden("InvalidAccessKeyId", "Missing Authorization header")
+        }
+        return
+    }
+
+    let amz_date = req.header("X-Amz-Date") ?? (req.header("Date") ?? "")
+    let sig_data = try {
+        smq_core.extract_aws_signature(auth_header, amz_date)?
+    } catch {
+        _ => fail smq_core.sqs_forbidden("InvalidAccessKeyId", "Invalid Authorization header")
+    }
+
+    // Look up key in DB first, then fall back to configured admin credentials
+    let db_key = try {
+        smq_core.SmqStorage.get_access_key(sig_data.access_key_id)?
+    } catch {
+        _ => fail smq_core.sqs_internal("Failed to validate access key")
+    }
+
+    let (secret, is_db_key) = if db_key is .Some(k) {
+        if !k.active {
+            fail smq_core.sqs_forbidden("InvalidAccessKeyId", "The AWS access key ID you provided is inactive")
+        }
+        (k.secret_access_key, true)
+    } else if !cfg.admin_username.is_empty() && !cfg.admin_password.is_empty() && smq_core.constant_time_eq(std.bytes.of_str(sig_data.access_key_id), std.bytes.of_str(cfg.admin_username)) {
+        (cfg.admin_password.clone(), false)
+    } else {
+        fail smq_core.sqs_forbidden("InvalidAccessKeyId", "The AWS access key ID you provided does not exist in our records")
+    }
+
+    // Build lowercased header map for every signed header
+    let hdr_map: Map<str, str> = Map.new()
+    let signed_names = sig_data.signed_headers.split(";")
+    for i in 0u64..signed_names.len() {
+        let hname = signed_names[i].trim()
+        if !hname.is_empty() {
+            if req.header(hname) is .Some(val) {
+                hdr_map.insert(hname.clone(), val)
+            }
+        }
+    }
+    if req.header("x-amz-content-sha256") is .Some(sh) {
+        hdr_map.insert("x-amz-content-sha256", sh)
+    }
+
+    let method_str = match req.method() {
+        .Get => "GET"
+        .Post => "POST"
+        .Put => "PUT"
+        .Delete => "DELETE"
+        .Patch => "PATCH"
+        .Head => "HEAD"
+        .Options => "OPTIONS"
+        _ => "POST"
+    }
+    let path_str = std.text.from_utf8_slice(req.path()) ?? "/"
+    let query_str = std.text.from_utf8_slice(req.query()) ?? ""
+
+    if !smq_core.verify_aws_signature(method_str, path_str, query_str, hdr_map, req.body_bytes(), secret, sig_data) {
+        fail smq_core.sqs_forbidden("SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided")
+    }
+
+    if is_db_key {
+        let _ = try {
+            smq_core.SmqStorage.touch_access_key(sig_data.access_key_id, now_ms)?
+            true
+        } catch {
+            _ => false
+        }
+    }
+}

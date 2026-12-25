@@ -1,0 +1,244 @@
+namespace smq_server;
+
+priv const R_HEALTH: u32 = 1u32
+priv const R_LOGIN_GET: u32 = 2u32
+priv const R_LOGIN_POST: u32 = 3u32
+priv const R_LOGOUT_POST: u32 = 4u32
+priv const R_DASHBOARD: u32 = 5u32
+priv const R_QUEUE_DETAILS: u32 = 6u32
+priv const R_SQS_POST: u32 = 7u32
+priv const R_SQS_QUEUE_POST: u32 = 8u32
+priv const R_DEV_EVENTS: u32 = 9u32
+priv const R_DEV_CSS: u32 = 28u32
+priv const R_DEV_HMR: u32 = 29u32
+priv const R_API_STATUS: u32 = 10u32
+priv const R_API_LIST_QUEUES: u32 = 11u32
+priv const R_API_CREATE_QUEUE: u32 = 12u32
+priv const R_API_DELETE_QUEUE: u32 = 13u32
+priv const R_API_SEND_MSG_1: u32 = 14u32
+priv const R_API_SEND_MSG_2: u32 = 15u32
+priv const R_API_POLL_MSG: u32 = 16u32
+priv const R_API_DELETE_MSG: u32 = 17u32
+priv const R_API_QUEUE_MSGS: u32 = 18u32
+priv const R_API_QUEUE_ATTRS_GET: u32 = 19u32
+priv const R_API_QUEUE_ATTRS_POST: u32 = 20u32
+priv const R_API_QUEUE_PURGE: u32 = 21u32
+priv const R_API_QUEUE_REDRIVE: u32 = 22u32
+priv const R_API_QUEUE_REDRIVE_BATCH: u32 = 23u32
+priv const R_API_KEYS_CREATE: u32 = 24u32
+priv const R_API_KEYS_LIST: u32 = 25u32
+priv const R_API_KEYS_DEACTIVATE: u32 = 26u32
+priv const R_API_KEYS_DELETE: u32 = 27u32
+
+priv fn with_cors(move resp: http.Response) -> http.Response {
+    resp
+        .with_header("Access-Control-Allow-Origin", "*")
+        .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        .with_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Amz-Date, X-Amz-Target, X-Amz-Security-Token, X-Amz-Content-Sha256")
+}
+
+priv fn handle_sqs_post(
+    req: http.Request,
+    cfg: ServerConfig,
+    engine: smq_engine.SmqEngine,
+    now_ms: i64,
+) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    provide { std.mem.Arena } {
+        let ct = req.header("Content-Type") ?? ""
+        let fmt = smq_protocol.detect_protocol(ct)
+        let req_id = smq_engine.new_uuid_str()
+
+        let auth_err: Option<smq_core.SqsError> = try {
+            verify_sqs_auth(req, cfg, now_ms)?
+            .None
+        } catch {
+            e => .Some(e)
+        }
+        if auth_err is .Some(err) {
+            let buf = std.bytes.Bytes.with_capacity(256u64)
+            smq_protocol.encode_sqs_error(fmt, err.clone(), req_id, mut buf)
+            return http.Response.bytes(err.status, std.bytes.Bytes.into_vec(move buf))
+                .with_content_type(smq_protocol.content_type_for(fmt))
+        }
+
+        let amz_target = req.header("X-Amz-Target")
+        let decoded = try {
+            let (dfmt, cmd) = smq_protocol.decode_sqs_request(ct, amz_target, req.body_bytes())?
+            let res = smq_engine.execute(engine, cmd)?
+            let out = std.bytes.Bytes.with_capacity(512u64)
+            smq_protocol.encode_sqs_response(dfmt, res, req_id.clone(), mut out)
+            http.Response.bytes(200u16, std.bytes.Bytes.into_vec(move out))
+                .with_content_type(smq_protocol.content_type_for(dfmt))
+        } catch {
+            err => {
+                let out = std.bytes.Bytes.with_capacity(256u64)
+                smq_protocol.encode_sqs_error(fmt, err.clone(), req_id, mut out)
+                http.Response.bytes(err.status, std.bytes.Bytes.into_vec(move out))
+                    .with_content_type(smq_protocol.content_type_for(fmt))
+            }
+        }
+        decoded
+    }
+}
+
+priv fn redirect_login(req: http.Request) -> http.Response {
+    let path = std.text.from_utf8_slice(req.path()) ?? "/"
+    http.Response.empty(303u16).with_header("Location", "/login?redirect=${path}")
+}
+
+priv fn release_engine_shared(move s: std.sync.Shared<std.sync.Mutex<smq_engine.SmqEngine>>) {
+    std.sync.Shared.release_mutex_with(move s) { move e =>
+        smq_engine.SmqEngine.release(move e)
+    }
+}
+
+pub layer SmqWorker(
+    cfg: ServerConfig,
+    move engine_shared: std.sync.Shared<std.sync.Mutex<smq_engine.SmqEngine>>,
+): http.WorkerHandler needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    defer release_engine_shared(move engine_shared)
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let now_ms = smq_engine.now_ms()
+        let eng = std.sync.Shared.with_mutex(engine_shared) { mut e =>
+            e.share()
+        }
+        defer smq_engine.SmqEngine.release(move eng)
+        http.Outcome.Reply(with_cors(handle_sqs_post(req, cfg, eng, now_ms)))
+    }
+}
+
+pub layer SmqApp(
+    cfg: ServerConfig,
+    tmpl: Templates,
+    started_ms: i64,
+    move engine: smq_engine.SmqEngine,
+    move sessions: SessionStore,
+): http.Exchange needs { smq_core.SmqStorage, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    defer smq_engine.SmqEngine.release(move engine)
+    defer SessionStore.release(move sessions)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", R_HEALTH)?
+        b.add(.Get, "/login", R_LOGIN_GET)?
+        b.add(.Post, "/login", R_LOGIN_POST)?
+        b.add(.Post, "/logout", R_LOGOUT_POST)?
+        b.add(.Get, "/", R_DASHBOARD)?
+        b.add(.Get, "/queue/{name}", R_QUEUE_DETAILS)?
+        b.add(.Get, "/__dev/events/{page}", R_DEV_EVENTS)?
+        b.add(.Get, "/__dev/css/{page}", R_DEV_CSS)?
+        b.add(.Get, "/__dev/hmr/{page}", R_DEV_HMR)?
+
+        b.add_with_plan(.Post, "/", R_SQS_POST, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/{name}", R_SQS_QUEUE_POST, http.BodyPlan.Worker {})?
+
+        b.add(.Get, "/api/status", R_API_STATUS)?
+        b.add(.Get, "/api/queues", R_API_LIST_QUEUES)?
+        b.add(.Post, "/api/queues", R_API_CREATE_QUEUE)?
+        b.add(.Delete, "/api/queues/{name}", R_API_DELETE_QUEUE)?
+        b.add(.Post, "/api/messages", R_API_SEND_MSG_1)?
+        b.add(.Post, "/api/messages/send", R_API_SEND_MSG_2)?
+        b.add(.Post, "/api/messages/poll", R_API_POLL_MSG)?
+        b.add(.Delete, "/api/messages/delete", R_API_DELETE_MSG)?
+        b.add(.Get, "/api/queues/{name}/messages", R_API_QUEUE_MSGS)?
+        b.add(.Get, "/api/queues/{name}/attributes", R_API_QUEUE_ATTRS_GET)?
+        b.add(.Post, "/api/queues/{name}/attributes", R_API_QUEUE_ATTRS_POST)?
+        b.add(.Post, "/api/queues/{name}/purge", R_API_QUEUE_PURGE)?
+        b.add(.Post, "/api/queues/{name}/redrive", R_API_QUEUE_REDRIVE)?
+        b.add(.Post, "/api/queues/{name}/redrive-batch", R_API_QUEUE_REDRIVE_BATCH)?
+
+        b.add(.Post, "/api/auth/access-keys", R_API_KEYS_CREATE)?
+        b.add(.Get, "/api/auth/access-keys", R_API_KEYS_LIST)?
+        b.add(.Post, "/api/auth/access-keys/deactivate", R_API_KEYS_DEACTIVATE)?
+        b.add(.Delete, "/api/auth/access-keys/{id}", R_API_KEYS_DELETE)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.method() == .Options {
+            return http.Outcome.Reply(with_cors(http.Response.no_content()))
+        }
+
+        let now_ms = smq_engine.now_ms()
+        let rid = req.route_id()
+
+        if rid == R_DEV_EVENTS {
+            if !cfg.dev_reload {
+                return http.Outcome.Reply(with_cors(json_error(404u16, "Not found")))
+            }
+            let page = req.param(0u64) ?? "dashboard"
+            let topic = if page == "login" { "hmr:login" } else { "hmr:dashboard" }
+            let _ = http.SseHub.subscribe(meta.conn_id, topic)
+            return http.Outcome.Sse { head: http.ResponseHead.new(200u16) }
+        }
+
+        let resp = if rid == R_HEALTH {
+            handle_health()
+        } else if rid == R_LOGIN_GET {
+            handle_login_get(cfg, tmpl)
+        } else if rid == R_LOGIN_POST {
+            handle_login_post(req, cfg, sessions, now_ms)
+        } else if rid == R_LOGOUT_POST {
+            handle_logout_post(req, sessions)
+        } else if rid == R_DEV_CSS {
+            handle_dev_css(cfg, req.param(0u64) ?? "dashboard")
+        } else if rid == R_DEV_HMR {
+            handle_dev_hmr(cfg, req.param(0u64) ?? "dashboard")
+        } else if rid == R_SQS_POST || rid == R_SQS_QUEUE_POST {
+            handle_sqs_post(req, cfg, engine, now_ms)
+        } else if rid == R_DASHBOARD {
+            if !is_dashboard_authenticated(req, cfg, sessions, now_ms) {
+                redirect_login(req)
+            } else {
+                html_response(200u16, render_template_html(cfg, tmpl.dashboard_html, "src/templates/dashboard.html"))
+            }
+        } else if rid == R_QUEUE_DETAILS {
+            if !is_dashboard_authenticated(req, cfg, sessions, now_ms) {
+                redirect_login(req)
+            } else {
+                html_response(200u16, render_template_html(cfg, tmpl.queue_details_html, "src/templates/dashboard.html"))
+            }
+        } else if rid >= R_API_STATUS && rid <= R_API_KEYS_DELETE {
+            if !is_dashboard_authenticated(req, cfg, sessions, now_ms) {
+                json_error(401u16, "Unauthorized")
+            } else if rid == R_API_STATUS {
+                handle_api_status(cfg, started_ms, now_ms)
+            } else if rid == R_API_LIST_QUEUES {
+                handle_api_list_queues(now_ms)
+            } else if rid == R_API_CREATE_QUEUE {
+                handle_api_create_queue(req, engine)
+            } else if rid == R_API_DELETE_QUEUE {
+                handle_api_delete_queue(req.param(0u64) ?? "", engine)
+            } else if rid == R_API_SEND_MSG_1 || rid == R_API_SEND_MSG_2 {
+                handle_api_send_message(req, engine)
+            } else if rid == R_API_POLL_MSG {
+                handle_api_poll_messages(req, engine)
+            } else if rid == R_API_DELETE_MSG {
+                handle_api_delete_message(req, engine)
+            } else if rid == R_API_QUEUE_MSGS {
+                handle_api_queue_messages(req.param(0u64) ?? "", now_ms)
+            } else if rid == R_API_QUEUE_ATTRS_GET {
+                handle_api_queue_attributes(req.param(0u64) ?? "", now_ms)
+            } else if rid == R_API_QUEUE_ATTRS_POST {
+                handle_api_update_queue_attributes(req.param(0u64) ?? "", req, engine)
+            } else if rid == R_API_QUEUE_PURGE {
+                handle_api_purge_queue(req.param(0u64) ?? "", engine)
+            } else if rid == R_API_QUEUE_REDRIVE {
+                handle_api_redrive(req.param(0u64) ?? "", req, engine, now_ms)
+            } else if rid == R_API_QUEUE_REDRIVE_BATCH {
+                handle_api_redrive_batch(req.param(0u64) ?? "", req, engine, now_ms)
+            } else if rid == R_API_KEYS_CREATE {
+                handle_api_create_access_key(req, now_ms)
+            } else if rid == R_API_KEYS_LIST {
+                handle_api_list_access_keys()
+            } else if rid == R_API_KEYS_DEACTIVATE {
+                handle_api_deactivate_access_key(req)
+            } else {
+                handle_api_delete_access_key(req.param(0u64) ?? "")
+            }
+        } else {
+            http.unmatched_response(req) ?? json_error(404u16, "Not found")
+        }
+
+        http.Outcome.Reply(with_cors(move resp))
+    }
+}
