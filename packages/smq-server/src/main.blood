@@ -1,0 +1,203 @@
+namespace smq_server;
+
+priv struct TickerState {
+    pub last_sweep_ms: u64
+    pub dash_css: str
+    pub dash_rest: str
+    pub login_css: str
+    pub login_rest: str
+}
+
+priv fn check_dev_page(page: str, topic: str, prev_css: str, prev_rest: str) -> (str, str) needs { http.SseHub, std.sys.Fs } {
+    if http.SseHub.subscriber_count(topic) == 0u64 {
+        return (prev_css.clone(), prev_rest.clone())
+    }
+    let (css, rest) = dev_template_hashes(page)
+    if prev_css.is_empty() && prev_rest.is_empty() {
+        return (css, rest)
+    }
+    if rest != prev_rest {
+        let _ = http.SseHub.publish(topic, http.SseFrame { event: "hmr", data: rest.clone() })
+    } else if css != prev_css {
+        let _ = http.SseHub.publish(topic, http.SseFrame { event: "css", data: css.clone() })
+    }
+    (css, rest)
+}
+
+priv fn init_ticker_state(dev_reload: bool) -> std.sync.Mutex<TickerState> needs { std.sys.Fs } {
+    let (init_dc, init_dr) = if dev_reload { dev_template_hashes("dashboard") } else { ("", "") }
+    let (init_lc, init_lr) = if dev_reload { dev_template_hashes("login") } else { ("", "") }
+    std.sync.Mutex.new(TickerState {
+        last_sweep_ms: 0u64,
+        dash_css: init_dc,
+        dash_rest: init_dr,
+        login_css: init_lc,
+        login_rest: init_lr,
+    })
+}
+
+priv layer SmqTicker(dev_reload: bool): http.Ticker needs { smq_core.SmqStorage, http.SseHub, std.sys.Clock, std.sys.Fs } {
+    let state: std.sync.Mutex<TickerState> = init_ticker_state(dev_reload)
+
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        let do_sweep = std.sync.Mutex.with<TickerState, bool>(state, |mut st: TickerState| -> bool {
+            if dev_reload {
+                let (dc, dr) = check_dev_page("dashboard", "hmr:dashboard", st.dash_css.clone(), st.dash_rest.clone())
+                st.dash_css = dc
+                st.dash_rest = dr
+                let (lc, lr) = check_dev_page("login", "hmr:login", st.login_css.clone(), st.login_rest.clone())
+                st.login_css = lc
+                st.login_rest = lr
+            }
+            if st.last_sweep_ms == 0u64 || now_ms >= st.last_sweep_ms + 15000u64 {
+                st.last_sweep_ms = now_ms
+                true
+            } else {
+                false
+            }
+        })
+        if do_sweep {
+            let now = smq_engine.now_ms()
+            let _ = try { smq_core.SmqStorage.sweep_dlq(now, 100u32)?; true } catch { _ => false }
+            let _ = try { smq_core.SmqStorage.sweep_expired(now, 500u32)?; true } catch { _ => false }
+        }
+        http.TickAction.Continue
+    }
+}
+
+priv fn run_server_with_storage(cfg: ServerConfig, tmpl: Templates) -> u8 needs { smq_core.SmqStorage, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+    let started_ms = smq_engine.now_ms()
+
+    std.sys.Stdio.eprintln("Simple Message Queue (Blood) listening on 0.0.0.0:${cfg.port}")
+    std.sys.Stdio.eprintln("Base URL: ${cfg.base_url} | Storage: ${cfg.storage_adapter} | Auth: ${cfg.auth_mode}")
+
+    let opts = http.ServeOptions {
+        addr: http.ANY_ADDR,
+        tick_ms: .Some(if cfg.dev_reload { 300u64 } else { 15000u64 }),
+        drain_ms: 10000u64,
+    }
+
+    let ok = try {
+        provide { http.SseHub.Memory(http.SseHubConfig {}), http.PipeLane.None } {
+            let max_w = http.WorkerPool.max_workers()
+            let workers = if max_w > 8u64 { 8u64 } else if max_w >= 1u64 { max_w } else { 1u64 }
+            let pool = http.WorkerPool.new(http.WorkerConfig {
+                offload: http.OffloadOptions { max_in_flight: 64u64 },
+                workers,
+            })?
+            defer pool.release()
+            let engine = smq_engine.SmqEngine.new(cfg.base_url)
+            let worker_engine = std.sync.Shared.new_mutex(engine.share())
+            let sessions = SessionStore.new()
+            provide { SmqWorker(cfg, move worker_engine) } {
+                scope {
+                    let t_pool = fork { pool.run() }
+                    defer {
+                        pool.close()
+                        let _ = std.tasks.Task.join(move t_pool)
+                    }
+                    provide { http.WorkerLane.FromPool(pool), SmqApp(cfg, tmpl, started_ms, move engine, move sessions), SmqTicker(cfg.dev_reload) } {
+                        http.serve_exchange(cfg.port, opts)?
+                    }
+                }
+            }
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Server I/O error")
+            false
+        }
+        _ => {
+            std.sys.Stdio.eprintln("Route conflict during startup")
+            false
+        }
+    }
+
+    if ok { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let cfg = load_config()
+        let tmpl = load_templates()
+
+        if cfg.storage_adapter == "sqlite" {
+            std.sys.Stdio.eprintln("Initializing SQLite storage at ${cfg.sqlite_db_path}")
+            try {
+                provide { smq_storage_sqlite.SqliteStorage(cfg.sqlite_db_path) } {
+                    run_server_with_storage(cfg, tmpl)
+                }
+            } catch {
+                smq_core.StorageError.Backend { detail } => {
+                    std.sys.Stdio.eprintln("Failed to initialize SQLite storage: ${detail}")
+                    1u8
+                }
+                _ => {
+                    std.sys.Stdio.eprintln("Failed to initialize SQLite storage")
+                    1u8
+                }
+            }
+        } else if cfg.storage_adapter == "postgres" {
+            std.sys.Stdio.eprintln("Initializing PostgreSQL storage (schema=${cfg.postgres_schema})")
+            let pg_opts = smq_storage_pg.PgConnectOptions {
+                database_url: cfg.database_url.clone(),
+                host: cfg.postgres_host.clone(),
+                port: cfg.postgres_port,
+                user: cfg.postgres_user.clone(),
+                password: cfg.postgres_password.clone(),
+                database: cfg.postgres_db.clone(),
+                schema: cfg.postgres_schema.clone(),
+            }
+            try {
+                provide { smq_storage_pg.PostgresStorage(pg_opts) } {
+                    run_server_with_storage(cfg, tmpl)
+                }
+            } catch {
+                smq_core.StorageError.Backend { detail } => {
+                    std.sys.Stdio.eprintln("Failed to initialize PostgreSQL storage: ${detail}")
+                    1u8
+                }
+                _ => {
+                    std.sys.Stdio.eprintln("Failed to initialize PostgreSQL storage")
+                    1u8
+                }
+            }
+        } else if cfg.storage_adapter == "scylla" || cfg.storage_adapter == "dynamodb" {
+            std.sys.Stdio.eprintln("Initializing ScyllaDB Alternator / DynamoDB storage at ${cfg.scylla_endpoint}")
+            let scylla_opts = smq_storage_scylla.ScyllaOptions {
+                endpoint: cfg.scylla_endpoint.clone(),
+                access_key: cfg.scylla_access_key.clone(),
+                secret_key: cfg.scylla_secret_key.clone(),
+                aws_region: cfg.scylla_region.clone(),
+                table_prefix: cfg.scylla_table_prefix.clone(),
+            }
+            let fetch_cfg = http.ClientFetchConfig {
+                allow_http: true,
+                allow_private_ips: true,
+            }
+            try {
+                provide { http.DnsLookup, http.ClientFetch(fetch_cfg), smq_storage_scylla.ScyllaStorage(scylla_opts) } {
+                    run_server_with_storage(cfg, tmpl)
+                }
+            } catch {
+                smq_core.StorageError.Backend { detail } => {
+                    std.sys.Stdio.eprintln("Failed to initialize ScyllaDB Alternator storage: ${detail}")
+                    1u8
+                }
+                _ => {
+                    std.sys.Stdio.eprintln("Failed to initialize ScyllaDB Alternator storage")
+                    1u8
+                }
+            }
+        } else if cfg.storage_adapter == "memory" {
+            std.sys.Stdio.eprintln("Initializing in-memory storage (ephemeral)")
+            provide { smq_engine.MemStorage } {
+                run_server_with_storage(cfg, tmpl)
+            }
+        } else {
+            std.sys.Stdio.eprintln("Unknown STORAGE_ADAPTER: ${cfg.storage_adapter} (expected sqlite, postgres, scylla, dynamodb, or memory)")
+            1u8
+        }
+    }
+}

@@ -2,6 +2,19 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { GenericContainer, Wait, Network } from "testcontainers";
 
 export default async () => {
+  const externalUrl = process.env.SMQ_TEST_URL;
+  if (externalUrl) {
+    const parsed = new URL(externalUrl);
+    const port = parsed.port ? parseInt(parsed.port, 10) : (parsed.protocol === "https:" ? 443 : 80);
+    console.log(`Using external SMQ server at ${externalUrl}`);
+    (global as any).__CONTAINERS__ = {
+      external: true,
+      smqHost: parsed.hostname,
+      smqPort: port,
+    };
+    return;
+  }
+
   console.log("Starting integration test containers...");
 
   try {
@@ -20,14 +33,12 @@ export default async () => {
 
     console.log("Building Simple Message Queue container...");
     const smq = await GenericContainer
-      .fromDockerfile("../", "Dockerfile") // Build from parent Go project
+      .fromDockerfile("../", "Dockerfile")
       .build();
 
     console.log("Starting Simple Message Queue container...");
 
     const pgConnectionUrl = `postgres://test_user:test_password@postgres:5432/simplemessagequeue_test?sslmode=disable`;
-    console.log("Database URL:", pgConnectionUrl);
-
     const smqInstance = await smq
       .withEnvironment({
         STORAGE_ADAPTER: "postgres",
@@ -46,7 +57,6 @@ export default async () => {
     const smqPort = smqInstance.getMappedPort(8080);
     console.log(`Simple Message Queue started on port ${smqPort}`);
 
-    // Store for global access
     (global as any).__CONTAINERS__ = {
       postgres: pgContainer,
       smq: smqInstance,
@@ -54,9 +64,6 @@ export default async () => {
       smqHost: smqInstance.getHost(),
       network: network
     };
-
-    console.log("All containers ready for testing!");
-
   } catch (error) {
     console.error("Failed to start containers:", error);
     throw error;

@@ -5,7 +5,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl clang lld && rm -rf /var/lib/apt/lists/*
 
 # Install Blood toolchain
-RUN curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+ARG BLOOD_VERSION=0.0.19
+RUN curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh -s -- --version "${BLOOD_VERSION}"
 ENV PATH="/root/.blood/bin:${PATH}"
 ENV BLOOD_CC="clang"
 

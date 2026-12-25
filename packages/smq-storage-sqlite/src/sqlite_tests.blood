@@ -1,90 +1,13 @@
 namespace smq_storage_sqlite;
 
-test "sqlite_queue_crud_stats_dlq_redrive_and_fifo" {
+test "sqlite_passes_shared_storage_contract" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("smq-sqlite-")?
         defer std.r#test.TempDir.close(move tmp)?
         let db_path = tmp.join("test.db")?
 
         provide { SqliteStorage(db_path) } {
-            let dlq = smq_core.default_queue("orders-dlq", "http://localhost:8080/orders-dlq", 1000)
-            smq_core.SmqStorage.create_queue(dlq)?
-
-            let q = smq_core.default_queue("orders", "http://localhost:8080/orders", 1000)
-            q.dead_letter_queue_name = .Some("orders-dlq")
-            q.max_receive_count = 1u32
-            smq_core.SmqStorage.create_queue(q)?
-
-            let msg = smq_core.Message {
-                id: "m1",
-                queue_name: "orders",
-                body: "hello sqlite",
-                attributes: Map.new(),
-                message_attributes: Map.new(),
-                receipt_handle: "rh-init",
-                receive_count: 0u32,
-                max_receive_count: 1u32,
-                created_at_ms: 1000,
-                available_at_ms: 1000,
-                visible_at_ms: 1000,
-                delay_seconds: 0u32,
-                md5_of_body: smq_core.md5_str_hex("hello sqlite"),
-                md5_of_attributes: "",
-                message_group_id: .None,
-                message_deduplication_id: .None,
-                sequence_number: .None,
-                deduplication_hash: .None,
-            }
-            let out = smq_core.SmqStorage.send_message(msg, 300000)?
-            assert out == .Inserted
-
-            let stats = smq_core.SmqStorage.get_queue_stats("orders", 1000)?
-            assert stats.available == 1u64
-            assert stats.in_flight == 0u64
-
-            let r1 = smq_core.SmqStorage.receive_messages(smq_core.ReceiveQuery {
-                queue_name: "orders",
-                max_messages: 1u32,
-                visibility_timeout_ms: 5000,
-                now_ms: 1000,
-                is_fifo: false,
-                max_receive_count: 1u32,
-                dlq_name: .Some("orders-dlq"),
-            })?
-            assert r1.len() == 1u64
-            assert r1[0].body == "hello sqlite"
-
-            let stats2 = smq_core.SmqStorage.get_queue_stats("orders", 2000)?
-            assert stats2.available == 0u64
-            assert stats2.in_flight == 1u64
-
-            // After visibility timeout, next receive moves it to DLQ (max_receive_count=1)
-            let r2 = smq_core.SmqStorage.receive_messages(smq_core.ReceiveQuery {
-                queue_name: "orders",
-                max_messages: 1u32,
-                visibility_timeout_ms: 5000,
-                now_ms: 7000,
-                is_fifo: false,
-                max_receive_count: 1u32,
-                dlq_name: .Some("orders-dlq"),
-            })?
-            assert r2.is_empty()
-
-            let dlq_msgs = smq_core.SmqStorage.list_messages_for_dashboard("orders-dlq", 10u32)?
-            assert dlq_msgs.len() == 1u64
-            assert dlq_msgs[0].body == "hello sqlite"
-
-            // Redrive batch back to orders (no deadlock!)
-            let moved = smq_core.SmqStorage.redrive_messages("orders-dlq", [dlq_msgs[0].id.clone()], "orders", 8000)?
-            assert moved == 1u64
-
-            let stats3 = smq_core.SmqStorage.get_queue_stats("orders", 8000)?
-            assert stats3.available == 1u64
-
-            // Cascade delete removes both orders and orders-dlq
-            smq_core.SmqStorage.delete_queue("orders")?
-            let remaining = smq_core.SmqStorage.list_queues("")?
-            assert remaining.is_empty()
+            smq_core.run_storage_contract()?
         }
     }
 }

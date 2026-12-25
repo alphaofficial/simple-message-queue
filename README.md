@@ -1,78 +1,127 @@
-# Simple Message Queue (Blood)
+# Simple Message Queue
 
-High-performance, AWS SQS-compatible message queue server written in [Blood](https://github.com/anomalyco/blood) with pure-Blood SQLite (zero CGO) and PostgreSQL storage adapters, full AWS SigV4 authentication, and a redesigned web console.
+An AWS SQS-compatible message queue server with pluggable storage backends and a built-in web console.
 
-## Features
+## Contents
 
-- **Dual AWS SQS Wire Protocols** on `POST /`:
-  - AWS JSON 1.0 (`application/x-amz-json-1.0`, `X-Amz-Target: AmazonSQS.<Action>`) for AWS SDK v3 & `sqs-consumer`
-  - AWS Query / XML 1.0 (`application/x-www-form-urlencoded`, `Action=<Action>`)
-- **All 14 SQS Operations**: `CreateQueue`, `DeleteQueue`, `ListQueues`, `GetQueueUrl`, `SendMessage`, `SendMessageBatch`, `ReceiveMessage`, `DeleteMessage`, `DeleteMessageBatch`, `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch`, `GetQueueAttributes`, `SetQueueAttributes`, `PurgeQueue`
-- **Production SQS Semantics**:
-  - Real zero-spin long polling (`WaitTimeSeconds` 0–20s) via in-process `WaitHub`
-  - FIFO queues (`.fifo`) with strictly monotonic 20-digit sequence numbers, message-group head-of-line locking, deterministic content-based deduplication, and 5-minute post-delete deduplication log
-  - Dead-Letter Queues (DLQ) with `RedrivePolicy`, automatic background sweeping, manual/batch redrive, and cascade deletion
-  - Queue defaults inherited for `VisibilityTimeout`, `DelaySeconds`, and `ReceiveMessageWaitTimeSeconds`
-- **Storage Adapters (Zero CGO — all compiled into one single Docker image)**:
-  - **SQLite** (default): Pure-Blood `bsqlite` in WAL mode with atomic `BEGIN IMMEDIATE` transactions and SQL-aggregated queue stats
-  - **PostgreSQL**: Pure-Blood `pg` with single-CTE `FOR UPDATE SKIP LOCKED ... RETURNING` claims
-  - **ScyllaDB Alternator / DynamoDB**: Pure-Blood DynamoDB JSON 1.0 + SigV4 client over `pkg/http` with LWT conditional claims and native TTL for message retention & 5-minute FIFO deduplication
-  - **In-Memory** (`memory`): Zero-disk ephemeral adapter for fast local/CI testing
-- **Security & Web Console**:
-  - Full AWS Signature Version 4 verification (body SHA-256 + canonical headers + constant-time HMAC-SHA256)
-  - Cryptographically random `HttpOnly; SameSite=Lax` session tokens for the console
-  - Redesigned dark/light SQS Console at `http://localhost:8080` with queue wizard, message inspector drawer, Send & Poll playground, DLQ redrive, and Access Keys + SDK snippet generator
+- [Quick Start](#quick-start)
+- [Storage Backends](#storage-backends)
+- [Configuration](#configuration)
+- [Client Usage](#client-usage)
+- [Supported SQS Operations](#supported-sqs-operations)
+- [Development & Testing](#development--testing)
+- [License](#license)
 
 ## Quick Start
 
-### Local Development (Blood)
-
 ```bash
-# Run all unit & deterministic simulation tests
-blood test
-
-# Type-check & build optimized native binary
-blood check
-blood build --release smq_server.main -o ./bin/smq
-
-# Run with SQLite (default)
-ADMIN_USERNAME=root ADMIN_PASSWORD=password ./bin/smq
-
-# Run with PostgreSQL
-STORAGE_ADAPTER=postgres DATABASE_URL="postgres://user:pass@localhost:5432/db?sslmode=disable" ./bin/smq
+docker compose up -d
 ```
 
-### Docker
+- **SQS endpoint:** `http://localhost:8080`
+- **Web console:** `http://localhost:8080`
+
+## Storage Backends
+
+Select a backend with `STORAGE_ADAPTER`. All adapters are compiled into the same binary and Docker image.
+
+### SQLite (default)
 
 ```bash
-# SQLite (default)
-docker-compose up -d --build
+docker compose up -d
+```
 
-# PostgreSQL
-docker-compose -f docker-compose.postgres.yml up -d --build
+### PostgreSQL
 
-# ScyllaDB (Alternator)
-docker-compose -f docker-compose.scylla.yml up -d --build
+```bash
+docker compose -f docker-compose.postgres.yml up -d
+```
+
+### ScyllaDB (Alternator) / DynamoDB
+
+```bash
+docker compose -f docker-compose.scylla.yml up -d
+```
+
+### In-Memory
+
+```bash
+STORAGE_ADAPTER=memory ./bin/smq
 ```
 
 ## Configuration
 
-- `PORT`: Server port (default: `8080`)
-- `BASE_URL`: Base URL returned in `QueueUrl` (default: `http://localhost:PORT`)
-- `STORAGE_ADAPTER`: `sqlite` (default), `postgres`, `scylla`, `dynamodb`, or `memory`
-- `SQLITE_DB_PATH`: SQLite database path (default: `./smq.db`)
-- `DATABASE_URL`: PostgreSQL connection URL (or `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SCHEMA`)
-- `SCYLLA_ENDPOINT`: ScyllaDB Alternator or DynamoDB endpoint (default: `http://localhost:8000`; also supports `SCYLLA_ACCESS_KEY`, `SCYLLA_SECRET_KEY`, `SCYLLA_REGION`, `SCYLLA_TABLE_PREFIX`)
-- `ADMIN_USERNAME` / `ADMIN_PASSWORD`: Console login credentials (also accepted for SigV4 when set)
-- `SMQ_AUTH_MODE`: `auto` (default), `sigv4`, or `open`
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `8080` | HTTP listen port |
+| `BASE_URL` | `http://localhost:PORT` | Base URL returned in queue URLs |
+| `STORAGE_ADAPTER` | `sqlite` | `sqlite`, `postgres`, `scylla`, `dynamodb`, or `memory` |
+| `SQLITE_DB_PATH` | `./smq.db` | SQLite database file path |
+| `DATABASE_URL` | — | PostgreSQL connection string (`postgres` adapter) |
+| `SCYLLA_ENDPOINT` | `http://localhost:8000` | ScyllaDB Alternator or DynamoDB endpoint URL |
+| `SCYLLA_ACCESS_KEY` | — | Access key for ScyllaDB / DynamoDB |
+| `SCYLLA_SECRET_KEY` | — | Secret key for ScyllaDB / DynamoDB |
+| `SCYLLA_REGION` | `us-east-1` | Signing region for ScyllaDB / DynamoDB |
+| `SCYLLA_TABLE_PREFIX` | `smq_` | Table name prefix for ScyllaDB / DynamoDB |
+| `ADMIN_USERNAME` | — | Web console admin username |
+| `ADMIN_PASSWORD` | — | Web console admin password |
+| `SMQ_AUTH_MODE` | `auto` | SQS SigV4 auth mode: `auto`, `strict`, or `none` |
+| `SMQ_DEV` | — | Set to `1` for SSE-backed live template reload |
 
-## Workspace Layout
+## Client Usage
 
-- `packages/smq-core`: Pure domain models, RFC 1321 MD5, AWS `MD5OfMessageAttributes`, canonical SHA-256 dedup, FIFO validation/sequence generator, AWS SigV4, `SmqStorage` service
-- `packages/smq-protocol`: Unified AWS JSON 1.0 + Form/XML 1.0 codecs
-- `packages/smq-engine`: Protocol-agnostic SQS engine, `WaitHub` long polling, in-memory `MemStorage` layer
-- `packages/smq-storage-sqlite`: Pure-Blood SQLite 3 storage adapter (`bsqlite`)
-- `packages/smq-storage-pg`: Pure-Blood PostgreSQL storage adapter (`pg`)
-- `packages/smq-server`: HTTP server (`http`), config, session/SigV4 auth, dashboard API, startup
-- `src/templates/`: Redesigned SMQ Console UI (`login.html`, `dashboard.html`, `queue-details.html`)
-- `integration/`: End-to-end AWS SDK v3 + `sqs-consumer` Jest integration test suite
+Point any AWS SQS SDK at `http://localhost:8080` (both JSON 1.0 and Query XML protocols are supported).
+
+```typescript
+import { SQSClient, SendMessageCommand, ReceiveMessageCommand, DeleteMessageCommand } from "@aws-sdk/client-sqs";
+
+const sqs = new SQSClient({
+  region: "us-east-1",
+  endpoint: "http://localhost:8080",
+  credentials: { accessKeyId: "fake", secretAccessKey: "fake" }
+});
+
+await sqs.send(new SendMessageCommand({
+  QueueUrl: "http://localhost:8080/my-queue",
+  MessageBody: JSON.stringify({ id: "123", data: "Hello World" })
+}));
+
+const { Messages = [] } = await sqs.send(new ReceiveMessageCommand({
+  QueueUrl: "http://localhost:8080/my-queue",
+  MaxNumberOfMessages: 10,
+  WaitTimeSeconds: 20
+}));
+
+for (const message of Messages) {
+  await sqs.send(new DeleteMessageCommand({
+    QueueUrl: "http://localhost:8080/my-queue",
+    ReceiptHandle: message.ReceiptHandle
+  }));
+}
+```
+
+## Supported SQS Operations
+
+- **Queues:** `CreateQueue`, `DeleteQueue`, `ListQueues`, `GetQueueUrl`, `GetQueueAttributes`, `SetQueueAttributes`, `PurgeQueue`
+- **Messages:** `SendMessage`, `SendMessageBatch`, `ReceiveMessage`, `DeleteMessage`, `DeleteMessageBatch`, `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch`
+- **Semantics:** Standard and FIFO (`.fifo`) queues, message group locking, content-based & 5-minute deduplication, delivery delays, long polling (`WaitTimeSeconds` up to 20s), dead-letter queues (`RedrivePolicy` + redrive), and AWS SigV4 authentication.
+
+## Development & Testing
+
+```bash
+# Build native release binary
+blood build --release smq_server.main -o ./bin/smq
+
+# Run with live template reload
+SMQ_DEV=1 ADMIN_USERNAME=root ADMIN_PASSWORD=password ./bin/smq
+
+# Unit and shared storage contract tests
+blood test
+
+# End-to-end AWS SDK v3 suite (memory | sqlite | postgres | scylla | all)
+./scripts/test-e2e.sh all
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -566,11 +566,6 @@ pub layer ScyllaStorage(opts: ScyllaOptions): smq_core.SmqStorage needs { http.C
             m.receive_count += 1u32
             m.receipt_handle = new_rh
             m.visible_at_ms = new_vis
-            if req.is_fifo {
-                if m.message_group_id is .Some(gid) {
-                    locked_groups.insert(gid.clone())
-                }
-            }
             claimed.push(move m)
         }
         claimed

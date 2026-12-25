@@ -1,0 +1,14 @@
+Package {
+    name: "smq_server"
+    entry: "smq_server.main"
+    deps: [
+        Dep { name: "smq_core" }
+        Dep { name: "smq_protocol" }
+        Dep { name: "smq_engine", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "smq_storage_sqlite", caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "smq_storage_pg", caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "smq_storage_scylla", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+    ]
+}

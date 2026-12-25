@@ -5,9 +5,10 @@ import {
   DeleteMessageBatchCommand,
   ChangeMessageVisibilityBatchCommand,
   ReceiveMessageCommand,
-  SendMessageCommand
+  SendMessageCommand,
+  PurgeQueueCommand
 } from "@aws-sdk/client-sqs";
-import { createSQSClient, generateTestQueueName, cleanupQueue, purgeQueue } from "../testHelpers";
+import { createSQSClient, generateTestQueueName, cleanupQueue } from "../testHelpers";
 
 describe("SQS Batch Operations", () => {
   let sqsClient: SQSClient;
@@ -24,7 +25,7 @@ describe("SQS Batch Operations", () => {
   });
 
   afterEach(async () => {
-    await purgeQueue(sqsClient, queueUrl);
+    await sqsClient.send(new PurgeQueueCommand({ QueueUrl: queueUrl }));
   });
 
   afterAll(async () => {
@@ -156,7 +157,7 @@ describe("SQS Batch Operations", () => {
       const immediateReceive = await sqsClient.send(new ReceiveMessageCommand({
         QueueUrl: queueUrl,
         MaxNumberOfMessages: 10,
-        WaitTimeSeconds: 1
+        WaitTimeSeconds: 0
       }));
 
       const delayedMessages = (immediateReceive.Messages || []).filter(m =>
@@ -284,7 +285,7 @@ describe("SQS Batch Operations", () => {
       const immediateReceive = await sqsClient.send(new ReceiveMessageCommand({
         QueueUrl: queueUrl,
         MaxNumberOfMessages: 10,
-        WaitTimeSeconds: 1
+        WaitTimeSeconds: 0
       }));
 
       const visibilityMessages = (immediateReceive.Messages || []).filter(m =>

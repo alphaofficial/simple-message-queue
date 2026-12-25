@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: smq
+          POSTGRES_PASSWORD: smq
+          POSTGRES_DB: smq_test
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd="pg_isready -U smq -d smq_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+      dynamodb:
+        image: amazon/dynamodb-local:latest
+        ports:
+          - 18000:8000
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain and packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            .blood
+          key: blood-0.0.19-${{ runner.os }}-${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood-0.0.19-${{ runner.os }}-
+
+      - name: Install Blood (if not cached)
+        env:
+          BLOOD_VERSION: "0.0.19"
+        run: |
+          if [[ ! -x "$HOME/.blood/toolchains/v${BLOOD_VERSION}/blood" ]]; then
+            curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check, test, and build release binary
+        env:
+          BLOOD_CC: clang
+        run: |
+          blood pkg fetch
+          blood check
+          blood test
+          blood build --release smq_server.main -o ./bin/smq
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: integration/package-lock.json
+
+      - name: Install E2E test dependencies
+        working-directory: integration
+        run: npm ci --no-audit --no-fund
+
+      - name: Run E2E suite across all storage backends
+        env:
+          SMQ_E2E_PG_URL: postgres://smq:smq@127.0.0.1:15432/smq_test?sslmode=disable
+          SMQ_E2E_SCYLLA_URL: http://127.0.0.1:18000
+        run: ./scripts/test-e2e.sh all

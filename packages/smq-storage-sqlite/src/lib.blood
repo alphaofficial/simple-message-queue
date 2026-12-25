@@ -572,24 +572,31 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                     }
 
                     // 2. Select available messages (with FIFO group head-of-line lock)
+                    let locked_groups: Set<str> = Set.new()
+                    if req.is_fifo {
+                        let lg_rows = tx.query_params(
+                            "SELECT message_group_id FROM messages WHERE queue_name = ? AND available_at_ms <= ? AND visible_at_ms > ? AND message_group_id IS NOT NULL",
+                            [p_text(req.queue_name), p_int(req.now_ms), p_int(req.now_ms)],
+                        )?
+                        for i in 0u64..lg_rows.len() {
+                            if lg_rows.get(i) is .Some(r) {
+                                if val_opt_str(r.vals[0].clone()) is .Some(gid) {
+                                    locked_groups.insert(gid)
+                                }
+                            }
+                        }
+                    }
+
                     let sql = if req.is_fifo {
                         """
-                        SELECT m.id, m.queue_name, m.body, m.attributes, m.message_attributes, m.receipt_handle,
-                               m.receive_count, m.max_receive_count, m.created_at_ms, m.available_at_ms, m.visible_at_ms,
-                               m.delay_seconds, m.md5_of_body, m.md5_of_attributes,
-                               m.message_group_id, m.message_deduplication_id, m.sequence_number, m.deduplication_hash
-                        FROM messages m
-                        WHERE m.queue_name = ? AND m.visible_at_ms <= ?
-                          AND (? = 0 OR m.receive_count < ?)
-                          AND NOT EXISTS (
-                              SELECT 1 FROM messages m2
-                              WHERE m2.queue_name = m.queue_name
-                                AND m2.message_group_id = m.message_group_id
-                                AND m2.available_at_ms <= ?
-                                AND m2.visible_at_ms > ?
-                          )
-                        ORDER BY m.message_group_id ASC, m.sequence_number ASC
-                        LIMIT ?
+                        SELECT id, queue_name, body, attributes, message_attributes, receipt_handle,
+                               receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
+                               delay_seconds, md5_of_body, md5_of_attributes,
+                               message_group_id, message_deduplication_id, sequence_number, deduplication_hash
+                        FROM messages
+                        WHERE queue_name = ? AND visible_at_ms <= ?
+                          AND (? = 0 OR receive_count < ?)
+                        ORDER BY message_group_id ASC, sequence_number ASC
                         """
                     } else {
                         """
@@ -613,9 +620,6 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                                 p_int(req.now_ms),
                                 p_int(req.max_receive_count.to_i64()),
                                 p_int(req.max_receive_count.to_i64()),
-                                p_int(req.now_ms),
-                                p_int(req.now_ms),
-                                p_int(req.max_messages.to_i64()),
                             ],
                         )?
                     } else {
@@ -632,9 +636,18 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                     }
                     let out: Vec<smq_core.Message> = []
                     let new_vis = req.now_ms + req.visibility_timeout_ms
+                    let max_u64 = req.max_messages.to_u64()
                     for i in 0u64..rs.len() {
+                        if out.len() >= max_u64 {
+                            break
+                        }
                         if rs.get(i) is .Some(r) {
                             let m = decode_message_row(r.clone())
+                            if req.is_fifo {
+                                if m.message_group_id is .Some(gid) && locked_groups.contains(gid) {
+                                    continue
+                                }
+                            }
                             m.receive_count += 1u32
                             m.receipt_handle = new_uuid()
                             m.visible_at_ms = new_vis
