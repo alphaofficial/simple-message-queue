@@ -37,14 +37,16 @@ STORAGE_ADAPTER=memory ./bin/smq
 
 ## Configuration
 
-- `STORAGE_ADAPTER` — `sqlite` (default), `postgres`, `scylla`, `dynamodb`, or `memory`
-- `SQLITE_DB_PATH` — SQLite file path (default: `./smq.db`)
-- `DATABASE_URL` — PostgreSQL connection string
-- `SCYLLA_ENDPOINT` — ScyllaDB Alternator or DynamoDB endpoint URL
-- `PORT` — Server port (default: `8080`)
-- `BASE_URL` — Base URL for queue URLs (default: `http://localhost:PORT`)
-- `ADMIN_USERNAME` / `ADMIN_PASSWORD` — Web dashboard credentials
-- `SMQ_DEV` — Set to `1` for live template reload during development
+- `STORAGE_ADAPTER`: `sqlite` (default), `postgres`, `scylla`, `dynamodb`, or `memory`
+- `SQLITE_DB_PATH`: SQLite file path (default: `./smq.db`)
+- `DATABASE_URL`: PostgreSQL connection string
+- `SCYLLA_ENDPOINT`: ScyllaDB Alternator or DynamoDB endpoint URL
+- `SCYLLA_ACCESS_KEY` / `SCYLLA_SECRET_KEY` / `SCYLLA_REGION`: Credentials and region for ScyllaDB / DynamoDB (default region: `us-east-1`)
+- `PORT`: Server port (default: `8080`)
+- `BASE_URL`: Base URL for queue URLs (default: `http://localhost:PORT`)
+- `ADMIN_USERNAME` / `ADMIN_PASSWORD`: Web dashboard credentials
+- `SMQ_AUTH_MODE`: `auto` (default), `strict`, or `none`
+- `SMQ_DEV`: Set to `1` for live template reload during development
 
 ## Example (AWS SDK v3)
 
