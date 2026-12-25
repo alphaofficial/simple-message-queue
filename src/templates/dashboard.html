@@ -1179,6 +1179,21 @@ _, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
   -H "X-Amz-Target: AmazonSQS.SendMessage" \\
   -d '{"QueueUrl":"${base}/${sample}","MessageBody":"{\\"event\\":\\"order.created\\",\\"id\\":42}"}'`,
         },
+        mcp: {
+          label: 'MCP',
+          lang: 'json',
+          code: `{
+  "mcpServers": {
+    "simple-message-queue": {
+      "type": "http",
+      "url": "${base}/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_KEY_ID:YOUR_SECRET"
+      }
+    }
+  }
+}`,
+        },
       };
       const activeTab = snippets[tab] ? tab : 'node';
       const cur = snippets[activeTab];
