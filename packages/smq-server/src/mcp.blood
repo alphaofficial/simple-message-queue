@@ -1,0 +1,646 @@
+namespace smq_server;
+
+priv const MCP_PROTOCOL_VERSION: str = "2025-03-26"
+
+priv const MCP_TOOLS_JSON: str = "{\"tools\":[{\"name\":\"list_queues\",\"description\":\"List message queues and their message counts (available, in-flight, delayed).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"description\":\"Optional queue name prefix filter.\"}},\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"get_queue\",\"description\":\"Get configuration attributes, URL, DLQ link, and live message counts for a queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"create_queue\",\"description\":\"Create a standard or FIFO queue (append .fifo to queue_name for FIFO).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name (must end in .fifo if fifo is true).\"},\"fifo\":{\"type\":\"boolean\",\"description\":\"Create a FIFO queue.\"},\"visibility_timeout\":{\"type\":\"integer\",\"description\":\"Default visibility timeout in seconds (0-43200).\"},\"delay_seconds\":{\"type\":\"integer\",\"description\":\"Default delivery delay in seconds (0-900).\"},\"message_retention_period\":{\"type\":\"integer\",\"description\":\"Retention period in seconds (60-1209600).\"},\"content_based_deduplication\":{\"type\":\"boolean\",\"description\":\"Enable content-based deduplication for FIFO queues.\"},\"dead_letter_queue\":{\"type\":\"string\",\"description\":\"Optional existing DLQ name to route failed messages to.\"},\"max_receive_count\":{\"type\":\"integer\",\"description\":\"Receive attempts before moving to dead_letter_queue (default 5).\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"delete_queue\",\"description\":\"Permanently delete a queue and all of its messages.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue to delete.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":false}},{\"name\":\"purge_queue\",\"description\":\"Delete all messages in a queue without deleting the queue itself.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Name of the queue to purge.\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":true}},{\"name\":\"send_message\",\"description\":\"Publish a message to a queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Target queue name.\"},\"body\":{\"type\":\"string\",\"description\":\"Message payload string.\"},\"delay_seconds\":{\"type\":\"integer\",\"description\":\"Per-message delivery delay in seconds (0-900).\"},\"message_group_id\":{\"type\":\"string\",\"description\":\"Required for FIFO queues.\"},\"message_deduplication_id\":{\"type\":\"string\",\"description\":\"Optional deduplication ID for FIFO queues.\"}},\"required\":[\"queue_name\",\"body\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}},{\"name\":\"receive_messages\",\"description\":\"Receive and lock up to 10 available messages from a queue. Returns receipt_handle values needed for delete_message.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Source queue name.\"},\"max_messages\":{\"type\":\"integer\",\"description\":\"Max messages to return (1-10, default 1).\"},\"visibility_timeout\":{\"type\":\"integer\",\"description\":\"Lock duration in seconds (0-43200).\"},\"wait_time_seconds\":{\"type\":\"integer\",\"description\":\"Long-poll wait time in seconds (0-20, default 0).\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}},{\"name\":\"delete_message\",\"description\":\"Acknowledge and delete a received message using its receipt_handle.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name.\"},\"receipt_handle\":{\"type\":\"string\",\"description\":\"Receipt handle returned by receive_messages.\"}},\"required\":[\"queue_name\",\"receipt_handle\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":true}},{\"name\":\"peek_messages\",\"description\":\"Inspect messages in a queue (available, in_flight, delayed) without locking or consuming them.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"queue_name\":{\"type\":\"string\",\"description\":\"Queue name to inspect.\"},\"limit\":{\"type\":\"integer\",\"description\":\"Max messages to return (1-200, default 20).\"}},\"required\":[\"queue_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true}},{\"name\":\"redrive_dlq\",\"description\":\"Move messages from a dead-letter queue back to its linked source queue.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dlq_name\":{\"type\":\"string\",\"description\":\"Dead-letter queue name.\"},\"max_messages\":{\"type\":\"integer\",\"description\":\"Max messages to redrive (1-200, default 50).\"}},\"required\":[\"dlq_name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false}}]}"
+
+priv fn verify_mcp_auth(
+    req: http.Request,
+    cfg: ServerConfig,
+    now_ms: i64,
+) -> bool needs { smq_core.SmqStorage } {
+    if cfg.auth_mode == "open" {
+        return true
+    }
+
+    let raw_token: str = if req.header("Authorization") is .Some(auth_hdr) {
+        let trimmed = auth_hdr.trim()
+        let pfx = if trimmed.len() >= 7u64 { trimmed[0..7].clone() } else { "" }
+        if pfx == "Bearer " || pfx == "bearer " || pfx == "BEARER " {
+            trimmed[7..trimmed.len()].clone().trim()
+        } else {
+            ""
+        }
+    } else if req.header("X-API-Key") is .Some(k) {
+        k.trim()
+    } else {
+        ""
+    }
+
+    if raw_token.is_empty() {
+        return false
+    }
+
+    let colon = try { raw_token.find(":")? } catch { NotFound => return false }
+    let key_id = raw_token[0..colon].clone()
+    let secret = raw_token[colon + 1..raw_token.len()].clone()
+    if key_id.is_empty() || secret.is_empty() {
+        return false
+    }
+
+    let db_key = try {
+        smq_core.SmqStorage.get_access_key(key_id.clone())?
+    } catch {
+        _ => return false
+    }
+
+    if db_key is .Some(k) {
+        if !k.active {
+            return false
+        }
+        if !smq_core.constant_time_eq(std.bytes.of_str(secret), std.bytes.of_str(k.secret_access_key)) {
+            return false
+        }
+        let _ = try {
+            smq_core.SmqStorage.touch_access_key(key_id, now_ms)?
+            true
+        } catch {
+            _ => false
+        }
+        return true
+    }
+
+    if !cfg.admin_username.is_empty()
+        && !cfg.admin_password.is_empty()
+        && smq_core.constant_time_eq(std.bytes.of_str(key_id), std.bytes.of_str(cfg.admin_username))
+        && smq_core.constant_time_eq(std.bytes.of_str(secret), std.bytes.of_str(cfg.admin_password))
+    {
+        return true
+    }
+
+    false
+}
+
+priv fn mcp_jsonrpc_ok(id_raw: str, result_json: str) -> http.Response {
+    let out = std.bytes.Bytes.with_capacity(result_json.len() + 48u64)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_str(id_raw)
+    out.push_str(",\"result\":")
+    out.push_str(result_json)
+    out.push_byte('}')
+    json_response(200u16, out.to_str() ?? "{}")
+}
+
+priv fn mcp_jsonrpc_error(status: u16, id_raw: str, code: i64, message: str) -> http.Response {
+    let out = std.bytes.Bytes.with_capacity(message.len() + 96u64)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_str(id_raw)
+    out.push_str(",\"error\":{\"code\":${code},\"message\":")
+    std.json.push_str(mut out, message)
+    out.push_str("}}")
+    json_response(status, out.to_str() ?? "{}")
+}
+
+priv fn mcp_tool_result(id_raw: str, text: str, is_error: bool) -> http.Response {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 96u64)
+    out.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+    std.json.push_str(mut out, text)
+    out.push_str("}],\"isError\":")
+    if is_error { out.push_str("true") } else { out.push_str("false") }
+    out.push_byte('}')
+    mcp_jsonrpc_ok(id_raw, out.to_str() ?? "{}")
+}
+
+priv fn encode_queue_summary_json(q: smq_core.Queue, base_url: str, stats: smq_core.QueueStats, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    std.json.push_str(mut out, q.name)
+    out.push_str(",\"url\":")
+    std.json.push_str(mut out, "${base_url}/${q.name}")
+    out.push_str(",\"fifo\":")
+    if q.fifo_queue { out.push_str("true") } else { out.push_str("false") }
+    out.push_str(",\"available\":${stats.available},\"in_flight\":${stats.in_flight},\"delayed\":${stats.delayed}")
+    out.push_str(",\"visibility_timeout\":${q.visibility_timeout_seconds},\"delay_seconds\":${q.delay_seconds},\"message_retention_period\":${q.message_retention_period}")
+    if q.dead_letter_queue_name is .Some(dlq) {
+        out.push_str(",\"dead_letter_queue\":")
+        std.json.push_str(mut out, dlq)
+        out.push_str(",\"max_receive_count\":${q.max_receive_count}")
+    }
+    out.push_byte('}')
+}
+
+priv fn encode_queues_list_json(prefix: str, base_url: str, now_ms: i64) -> str needs { smq_core.SmqStorage } fails { smq_core.StorageError } {
+    let queues = smq_core.SmqStorage.list_queues(prefix)?
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"queues\":[")
+    for i in 0u64..queues.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let q = queues[i]
+        let stats = try {
+            smq_core.SmqStorage.get_queue_stats(q.name, now_ms)?
+        } catch {
+            _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
+        }
+        encode_queue_summary_json(q, base_url, stats, mut out)
+    }
+    out.push_str("],\"count\":${queues.len()}}")
+    out.to_str() ?? "{\"queues\":[],\"count\":0}"
+}
+
+priv fn encode_peek_messages_json(qname: str, limit: u32, now_ms: i64) -> str needs { smq_core.SmqStorage } fails { smq_core.StorageError } {
+    let msgs = smq_core.SmqStorage.list_messages_for_dashboard(qname, limit)?
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"queue_name\":")
+    std.json.push_str(mut out, qname)
+    out.push_str(",\"messages\":[")
+    for i in 0u64..msgs.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let m = msgs[i]
+        let state = if m.available_at_ms > now_ms {
+            "delayed"
+        } else if m.visible_at_ms > now_ms {
+            "in_flight"
+        } else {
+            "available"
+        }
+        out.push_str("{\"message_id\":")
+        std.json.push_str(mut out, m.id)
+        out.push_str(",\"body\":")
+        std.json.push_str(mut out, m.body)
+        out.push_str(",\"state\":")
+        std.json.push_str(mut out, state)
+        out.push_str(",\"receive_count\":${m.receive_count},\"created_at_ms\":${m.created_at_ms}")
+        if m.message_group_id is .Some(gid) {
+            out.push_str(",\"message_group_id\":")
+            std.json.push_str(mut out, gid)
+        }
+        out.push_byte('}')
+    }
+    out.push_str("],\"count\":${msgs.len()}}")
+    out.to_str() ?? "{\"messages\":[],\"count\":0}"
+}
+
+priv fn mcp_call_tool(
+    id_raw: str,
+    tool_name: str,
+    c: std.json.Cursor,
+    cfg: ServerConfig,
+    engine: smq_engine.SmqEngine,
+    now_ms: i64,
+) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+
+    if tool_name == "list_queues" {
+        let prefix = try { c.str_or("prefix", "")? } catch { std.json.Bad { .. } => "" }
+        let payload = try {
+            encode_queues_list_json(prefix, cfg.base_url, now_ms)?
+        } catch {
+            _ => return mcp_tool_result(id_raw, "Failed to list queues", true)
+        }
+        return mcp_tool_result(id_raw, payload, false)
+    }
+
+    if tool_name == "get_queue" {
+        let qname = try { c.str_or("queue_name", "")? } catch { std.json.Bad { .. } => "" }
+        if qname.is_empty() {
+            return mcp_tool_result(id_raw, "queue_name is required", true)
+        }
+        let q_opt = try { smq_core.SmqStorage.get_queue(qname.clone())? } catch { _ => return mcp_tool_result(id_raw, "Failed to fetch queue", true) }
+        let .Some(q) = q_opt else {
+            return mcp_tool_result(id_raw, "Queue not found: ${qname}", true)
+        }
+        let stats = try {
+            smq_core.SmqStorage.get_queue_stats(q.name, now_ms)?
+        } catch {
+            _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
+        }
+        let out = std.bytes.Bytes.with_capacity(256u64)
+        encode_queue_summary_json(q, cfg.base_url, stats, mut out)
+        return mcp_tool_result(id_raw, out.to_str() ?? "{}", false)
+    }
+
+    if tool_name == "create_queue" {
+        let qname = try { c.str_or("queue_name", "")? } catch { std.json.Bad { .. } => "" }
+        if qname.is_empty() {
+            return mcp_tool_result(id_raw, "queue_name is required", true)
+        }
+        let attrs: Map<str, str> = Map.new()
+        let is_fifo = try { c.bool_or("fifo", false)? } catch { std.json.Bad { .. } => false }
+        if is_fifo {
+            attrs.insert("FifoQueue", "true")
+        }
+        let cbd = try { c.bool_or("content_based_deduplication", false)? } catch { std.json.Bad { .. } => false }
+        if cbd {
+            attrs.insert("ContentBasedDeduplication", "true")
+        }
+        let vis_opt = try { c.opt_u64("visibility_timeout")? } catch { std.json.Bad { .. } => .None }
+        if vis_opt is .Some(v) {
+            attrs.insert("VisibilityTimeout", "${v}")
+        }
+        let del_opt = try { c.opt_u64("delay_seconds")? } catch { std.json.Bad { .. } => .None }
+        if del_opt is .Some(d) {
+            attrs.insert("DelaySeconds", "${d}")
+        }
+        let ret_opt = try { c.opt_u64("message_retention_period")? } catch { std.json.Bad { .. } => .None }
+        if ret_opt is .Some(r) {
+            attrs.insert("MessageRetentionPeriod", "${r}")
+        }
+        let dlq_name = try { c.str_or("dead_letter_queue", "")? } catch { std.json.Bad { .. } => "" }
+        if !dlq_name.is_empty() {
+            let max_rc = try { c.u64_or("max_receive_count", 5u64)? } catch { std.json.Bad { .. } => 5u64 }
+            let arn = "arn:aws:sqs:us-east-1:000000000000:${dlq_name}"
+            attrs.insert("RedrivePolicy", "{\"deadLetterTargetArn\":\"${arn}\",\"maxReceiveCount\":${max_rc}}")
+        }
+        let res = try {
+            smq_engine.execute(engine, .CreateQueue { name: qname.clone(), attributes: attrs })?
+        } catch {
+            e => return mcp_tool_result(id_raw, "${e.code}: ${e.message}", true)
+        }
+        match res {
+            .CreateQueue { queue_url } => {
+                let out = std.bytes.Bytes.with_capacity(160u64)
+                out.push_str("{\"queue_name\":")
+                std.json.push_str(mut out, qname)
+                out.push_str(",\"queue_url\":")
+                std.json.push_str(mut out, queue_url)
+                out.push_byte('}')
+                return mcp_tool_result(id_raw, out.to_str() ?? "{}", false)
+            }
+            _ => return mcp_tool_result(id_raw, "Unexpected engine response", true)
+        }
+    }
+
+    if tool_name == "delete_queue" {
+        let qname = try { c.str_or("queue_name", "")? } catch { std.json.Bad { .. } => "" }
+        if qname.is_empty() {
+            return mcp_tool_result(id_raw, "queue_name is required", true)
+        }
+        try {
+            let _ = smq_engine.execute(engine, .DeleteQueue { queue_url: "${engine.base_url}/${qname}" })?
+        } catch {
+            e => return mcp_tool_result(id_raw, "${e.code}: ${e.message}", true)
+        }
+        return mcp_tool_result(id_raw, "{\"deleted\":true,\"queue_name\":\"${qname}\"}", false)
+    }
+
+    if tool_name == "purge_queue" {
+        let qname = try { c.str_or("queue_name", "")? } catch { std.json.Bad { .. } => "" }
+        if qname.is_empty() {
+            return mcp_tool_result(id_raw, "queue_name is required", true)
+        }
+        try {
+            let _ = smq_engine.execute(engine, .PurgeQueue { queue_url: "${engine.base_url}/${qname}" })?
+        } catch {
+            e => return mcp_tool_result(id_raw, "${e.code}: ${e.message}", true)
+        }
+        return mcp_tool_result(id_raw, "{\"purged\":true,\"queue_name\":\"${qname}\"}", false)
+    }
+
+    if tool_name == "send_message" {
+        let qname = try { c.str_or("queue_name", "")? } catch { std.json.Bad { .. } => "" }
+        let body = try { c.str_or("body", "")? } catch { std.json.Bad { .. } => "" }
+        if qname.is_empty() || body.is_empty() {
+            return mcp_tool_result(id_raw, "queue_name and body are required", true)
+        }
+        let delay: Option<u32> = try {
+            if c.opt_u64("delay_seconds")? is .Some(d) { .Some(d.to_u32()) } else { .None }
+        } catch { std.json.Bad { .. } => .None }
+        let group_id = try { c.opt_str("message_group_id")? } catch { std.json.Bad { .. } => .None }
+        let dedup_id = try { c.opt_str("message_deduplication_id")? } catch { std.json.Bad { .. } => .None }
+        let res = try {
+            smq_engine.execute(engine, .SendMessage(smq_protocol.SendMessageInput {
+                queue_url: "${engine.base_url}/${qname}",
+                body,
+                delay_seconds: delay,
+                message_attributes: Map.new(),
+                message_group_id: group_id,
+                message_deduplication_id: dedup_id,
+            }))?
+        } catch {
+            e => return mcp_tool_result(id_raw, "${e.code}: ${e.message}", true)
+        }
+        match res {
+            .SendMessage(o) => {
+                let out = std.bytes.Bytes.with_capacity(192u64)
+                out.push_str("{\"message_id\":")
+                std.json.push_str(mut out, o.message_id)
+                out.push_str(",\"md5_of_body\":")
+                std.json.push_str(mut out, o.md5_of_body)
+                if o.sequence_number is .Some(seq) {
+                    out.push_str(",\"sequence_number\":")
+                    std.json.push_str(mut out, seq)
+                }
+                out.push_byte('}')
+                return mcp_tool_result(id_raw, out.to_str() ?? "{}", false)
+            }
+            _ => return mcp_tool_result(id_raw, "Unexpected engine response", true)
+        }
+    }
+
+    if tool_name == "receive_messages" {
+        let qname = try { c.str_or("queue_name", "")? } catch { std.json.Bad { .. } => "" }
+        if qname.is_empty() {
+            return mcp_tool_result(id_raw, "queue_name is required", true)
+        }
+        let max_m = (try { c.u64_or("max_messages", 1u64)? } catch { std.json.Bad { .. } => 1u64 }).to_u32()
+        let vis_s: Option<u32> = try {
+            if c.opt_u64("visibility_timeout")? is .Some(v) { .Some(v.to_u32()) } else { .None }
+        } catch { std.json.Bad { .. } => .None }
+        let wait_s: Option<u32> = try {
+            if c.opt_u64("wait_time_seconds")? is .Some(w) { .Some(w.to_u32()) } else { .Some(0u32) }
+        } catch { std.json.Bad { .. } => .Some(0u32) }
+
+        let res = try {
+            smq_engine.execute(engine, .ReceiveMessage(smq_protocol.ReceiveMessageInput {
+                queue_url: "${engine.base_url}/${qname}",
+                max_number_of_messages: max_m,
+                visibility_timeout: vis_s,
+                wait_time_seconds: wait_s,
+                attribute_names: ["All"],
+                message_attribute_names: ["All"],
+            }))?
+        } catch {
+            e => return mcp_tool_result(id_raw, "${e.code}: ${e.message}", true)
+        }
+        match res {
+            .ReceiveMessage { messages } => {
+                let out = std.bytes.Bytes.with_capacity(512u64)
+                out.push_str("{\"messages\":[")
+                for i in 0u64..messages.len() {
+                    if i > 0u64 { out.push_byte(',') }
+                    let m = messages[i]
+                    out.push_str("{\"message_id\":")
+                    std.json.push_str(mut out, m.message_id)
+                    out.push_str(",\"receipt_handle\":")
+                    std.json.push_str(mut out, m.receipt_handle)
+                    out.push_str(",\"body\":")
+                    std.json.push_str(mut out, m.body)
+                    out.push_str(",\"md5_of_body\":")
+                    std.json.push_str(mut out, m.md5_of_body)
+                    out.push_str(",\"attributes\":")
+                    smq_protocol.encode_str_map_json(m.attributes, mut out)
+                    out.push_byte('}')
+                }
+                out.push_str("],\"count\":${messages.len()}}")
+                return mcp_tool_result(id_raw, out.to_str() ?? "{\"messages\":[],\"count\":0}", false)
+            }
+            _ => return mcp_tool_result(id_raw, "Unexpected engine response", true)
+        }
+    }
+
+    if tool_name == "delete_message" {
+        let qname = try { c.str_or("queue_name", "")? } catch { std.json.Bad { .. } => "" }
+        let rh = try { c.str_or("receipt_handle", "")? } catch { std.json.Bad { .. } => "" }
+        if qname.is_empty() || rh.is_empty() {
+            return mcp_tool_result(id_raw, "queue_name and receipt_handle are required", true)
+        }
+        try {
+            let _ = smq_engine.execute(engine, .DeleteMessage { queue_url: "${engine.base_url}/${qname}", receipt_handle: rh })?
+        } catch {
+            e => return mcp_tool_result(id_raw, "${e.code}: ${e.message}", true)
+        }
+        return mcp_tool_result(id_raw, "{\"deleted\":true}", false)
+    }
+
+    if tool_name == "peek_messages" {
+        let qname = try { c.str_or("queue_name", "")? } catch { std.json.Bad { .. } => "" }
+        if qname.is_empty() {
+            return mcp_tool_result(id_raw, "queue_name is required", true)
+        }
+        let q_opt = try { smq_core.SmqStorage.get_queue(qname.clone())? } catch { _ => return mcp_tool_result(id_raw, "Failed to fetch queue", true) }
+        if q_opt is .None {
+            return mcp_tool_result(id_raw, "Queue not found: ${qname}", true)
+        }
+        let raw_lim = try { c.u64_or("limit", 20u64)? } catch { std.json.Bad { .. } => 20u64 }
+        let lim = if raw_lim == 0u64 { 1u32 } else if raw_lim > 200u64 { 200u32 } else { raw_lim.to_u32() }
+        let payload = try {
+            encode_peek_messages_json(qname, lim, now_ms)?
+        } catch {
+            _ => return mcp_tool_result(id_raw, "Failed to peek messages", true)
+        }
+        return mcp_tool_result(id_raw, payload, false)
+    }
+
+    if tool_name == "redrive_dlq" {
+        let dlq_name = try { c.str_or("dlq_name", "")? } catch { std.json.Bad { .. } => "" }
+        if dlq_name.is_empty() {
+            return mcp_tool_result(id_raw, "dlq_name is required", true)
+        }
+        let src = try {
+            smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name.clone())?
+        } catch {
+            _ => return mcp_tool_result(id_raw, "No source queue linked to DLQ: ${dlq_name}", true)
+        }
+        let raw_max = try { c.u64_or("max_messages", 50u64)? } catch { std.json.Bad { .. } => 50u64 }
+        let lim = if raw_max == 0u64 { 1u32 } else if raw_max > 200u64 { 200u32 } else { raw_max.to_u32() }
+        let msgs = try {
+            smq_core.SmqStorage.list_messages_for_dashboard(dlq_name.clone(), lim)?
+        } catch {
+            _ => return mcp_tool_result(id_raw, "Failed to read DLQ messages", true)
+        }
+        let ids: Vec<str> = []
+        for i in 0u64..msgs.len() {
+            ids.push(msgs[i].id.clone())
+        }
+        let moved = if ids.is_empty() {
+            0u64
+        } else {
+            try {
+                smq_core.SmqStorage.redrive_messages(dlq_name.clone(), ids, src.clone(), now_ms)?
+            } catch {
+                _ => return mcp_tool_result(id_raw, "Failed to redrive messages", true)
+            }
+        }
+        let out = std.bytes.Bytes.with_capacity(160u64)
+        out.push_str("{\"dlq_name\":")
+        std.json.push_str(mut out, dlq_name)
+        out.push_str(",\"source_queue\":")
+        std.json.push_str(mut out, src)
+        out.push_str(",\"redriven\":${moved}}")
+        return mcp_tool_result(id_raw, out.to_str() ?? "{}", false)
+    }
+
+    mcp_tool_result(id_raw, "Unknown tool: ${tool_name}", true)
+}
+
+priv fn mcp_list_resources(id_raw: str) -> http.Response needs { smq_core.SmqStorage } {
+    let queues = try {
+        smq_core.SmqStorage.list_queues("")?
+    } catch {
+        _ => []
+    }
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"resources\":[{\"uri\":\"smq://queues\",\"name\":\"All Queues\",\"description\":\"Live snapshot of all queues and message depths\",\"mimeType\":\"application/json\"}")
+    for i in 0u64..queues.len() {
+        let q = queues[i]
+        out.push_str(",{\"uri\":")
+        std.json.push_str(mut out, "smq://queues/${q.name}")
+        out.push_str(",\"name\":")
+        std.json.push_str(mut out, q.name)
+        out.push_str(",\"description\":\"Queue attributes, depth, and recent messages\",\"mimeType\":\"application/json\"}")
+    }
+    out.push_str("]}")
+    mcp_jsonrpc_ok(id_raw, out.to_str() ?? "{\"resources\":[]}")
+}
+
+priv fn mcp_read_resource(id_raw: str, uri: str, cfg: ServerConfig, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    if uri == "smq://queues" {
+        let payload = try {
+            encode_queues_list_json("", cfg.base_url, now_ms)?
+        } catch {
+            _ => return mcp_jsonrpc_error(200u16, id_raw, -32603i64, "Failed to read queues")
+        }
+        let out = std.bytes.Bytes.with_capacity(payload.len() + 128u64)
+        out.push_str("{\"contents\":[{\"uri\":\"smq://queues\",\"mimeType\":\"application/json\",\"text\":")
+        std.json.push_str(mut out, payload)
+        out.push_str("}]}")
+        return mcp_jsonrpc_ok(id_raw, out.to_str() ?? "{}")
+    }
+
+    if uri.len() > 13u64 && uri[0..13].clone() == "smq://queues/" {
+        let qname = uri[13..uri.len()].clone()
+        let q_opt = try { smq_core.SmqStorage.get_queue(qname.clone())? } catch { _ => return mcp_jsonrpc_error(200u16, id_raw, -32603i64, "Storage error") }
+        let .Some(q) = q_opt else {
+            return mcp_jsonrpc_error(200u16, id_raw, -32002i64, "Resource not found: ${uri}")
+        }
+        let stats = try {
+            smq_core.SmqStorage.get_queue_stats(q.name, now_ms)?
+        } catch {
+            _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
+        }
+        let msgs_json = try {
+            encode_peek_messages_json(q.name, 50u32, now_ms)?
+        } catch {
+            _ => "{\"messages\":[],\"count\":0}"
+        }
+        let payload = std.bytes.Bytes.with_capacity(msgs_json.len() + 256u64)
+        payload.push_str("{\"queue\":")
+        encode_queue_summary_json(q, cfg.base_url, stats, mut payload)
+        payload.push_str(",\"peek\":")
+        payload.push_str(msgs_json)
+        payload.push_byte('}')
+
+        let out = std.bytes.Bytes.with_capacity(payload.len() + 160u64)
+        out.push_str("{\"contents\":[{\"uri\":")
+        std.json.push_str(mut out, uri)
+        out.push_str(",\"mimeType\":\"application/json\",\"text\":")
+        std.json.push_str(mut out, payload.to_str() ?? "{}")
+        out.push_str("}]}")
+        return mcp_jsonrpc_ok(id_raw, out.to_str() ?? "{}")
+    }
+
+    mcp_jsonrpc_error(200u16, id_raw, -32002i64, "Resource not found: ${uri}")
+}
+
+pub fn handle_mcp_post(
+    req: http.Request,
+    cfg: ServerConfig,
+    engine: smq_engine.SmqEngine,
+    now_ms: i64,
+) -> http.Response needs { smq_core.SmqStorage, std.sys.Clock, std.sys.Random } {
+    provide { std.mem.Arena } {
+        if !verify_mcp_auth(req, cfg, now_ms) {
+            return mcp_jsonrpc_error(
+                401u16,
+                "null",
+                -32001i64,
+                "Unauthorized: provide Authorization: Bearer <access_key_id>:<secret_access_key>",
+            ).with_header("WWW-Authenticate", "Bearer realm=\"simple-message-queue\"")
+        }
+
+        let body = req.body_bytes()
+        let root = std.json.Cursor.new(body)
+        let method = try {
+            root.str_or("method", "")?
+        } catch {
+            std.json.Bad { .. } => return mcp_jsonrpc_error(400u16, "null", -32700i64, "Parse error: invalid JSON")
+        }
+
+        let id_opt: Option<str> = try {
+            if root.opt_field("id")? is .Some(id_cur) {
+                let s_id = try {
+                    let s = id_cur.as_str()?
+                    let b = std.bytes.Bytes.with_capacity(s.len() + 4u64)
+                    std.json.push_str(mut b, s)
+                    .Some(b.to_str() ?? "null")
+                } catch {
+                    std.json.Bad { .. } => {
+                        try {
+                            let n = id_cur.as_i64()?
+                            .Some("${n}")
+                        } catch {
+                            std.json.Bad { .. } => .Some("null")
+                        }
+                    }
+                }
+                s_id
+            } else {
+                .None
+            }
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+
+        // JSON-RPC notifications have no id (or notifications/* prefix)
+        if id_opt is .None {
+            return http.Response.empty(202u16)
+        }
+        let .Some(id_raw) = id_opt else {
+            return http.Response.empty(202u16)
+        }
+
+        if method == "initialize" {
+            let init_res = "{\"protocolVersion\":\"${MCP_PROTOCOL_VERSION}\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"resources\":{\"subscribe\":false,\"listChanged\":false}},\"serverInfo\":{\"name\":\"simple-message-queue\",\"version\":\"1.0.0\"},\"instructions\":\"Use list_queues to discover queues, peek_messages to inspect messages without consuming them, and send_message/receive_messages/delete_message to produce and consume messages.\"}"
+            return mcp_jsonrpc_ok(id_raw, init_res)
+                .with_header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+        }
+
+        if method == "ping" {
+            return mcp_jsonrpc_ok(id_raw, "{}")
+        }
+
+        if method == "tools/list" {
+            return mcp_jsonrpc_ok(id_raw, MCP_TOOLS_JSON)
+        }
+
+        if method == "tools/call" {
+            let params_cur = try {
+                if root.opt_field("params")? is .Some(p) {
+                    p
+                } else {
+                    return mcp_jsonrpc_error(200u16, id_raw, -32602i64, "Missing params")
+                }
+            } catch {
+                std.json.Bad { .. } => return mcp_jsonrpc_error(200u16, id_raw, -32602i64, "Invalid params")
+            }
+            let tool_name = try {
+                params_cur.str_or("name", "")?
+            } catch {
+                std.json.Bad { .. } => ""
+            }
+            if tool_name.is_empty() {
+                return mcp_jsonrpc_error(200u16, id_raw, -32602i64, "Missing tool name")
+            }
+            let args_cur = try {
+                if params_cur.opt_field("arguments")? is .Some(a) {
+                    a
+                } else {
+                    std.json.Cursor.new(std.bytes.of_str("{}"))
+                }
+            } catch {
+                std.json.Bad { .. } => std.json.Cursor.new(std.bytes.of_str("{}"))
+            }
+            return mcp_call_tool(id_raw, tool_name, args_cur, cfg, engine, now_ms)
+        }
+
+        if method == "resources/list" {
+            return mcp_list_resources(id_raw)
+        }
+
+        if method == "resources/read" {
+            let uri = try {
+                if root.opt_field("params")? is .Some(p) {
+                    p.str_or("uri", "")?
+                } else {
+                    ""
+                }
+            } catch {
+                std.json.Bad { .. } => ""
+            }
+            if uri.is_empty() {
+                return mcp_jsonrpc_error(200u16, id_raw, -32602i64, "Missing resource uri")
+            }
+            return mcp_read_resource(id_raw, uri, cfg, now_ms)
+        }
+
+        mcp_jsonrpc_error(200u16, id_raw, -32601i64, "Method not found: ${method}")
+    }
+}

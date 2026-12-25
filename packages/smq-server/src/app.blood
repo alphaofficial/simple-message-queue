@@ -29,12 +29,14 @@ priv const R_API_KEYS_CREATE: u32 = 24u32
 priv const R_API_KEYS_LIST: u32 = 25u32
 priv const R_API_KEYS_DEACTIVATE: u32 = 26u32
 priv const R_API_KEYS_DELETE: u32 = 27u32
+priv const R_MCP_POST: u32 = 30u32
+priv const R_MCP_GET: u32 = 31u32
 
 priv fn with_cors(move resp: http.Response) -> http.Response {
     resp
         .with_header("Access-Control-Allow-Origin", "*")
         .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        .with_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Amz-Date, X-Amz-Target, X-Amz-Security-Token, X-Amz-Content-Sha256")
+        .with_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Mcp-Session-Id, MCP-Protocol-Version, X-Amz-Date, X-Amz-Target, X-Amz-Security-Token, X-Amz-Content-Sha256")
 }
 
 priv fn handle_sqs_post(
@@ -104,6 +106,9 @@ pub layer SmqWorker(
             e.share()
         }
         defer smq_engine.SmqEngine.release(move eng)
+        if req.route_id() == R_MCP_POST {
+            return http.Outcome.Reply(with_cors(handle_mcp_post(req, cfg, eng, now_ms)))
+        }
         http.Outcome.Reply(with_cors(handle_sqs_post(req, cfg, eng, now_ms)))
     }
 }
@@ -129,6 +134,8 @@ pub layer SmqApp(
         b.add(.Get, "/__dev/css/{page}", R_DEV_CSS)?
         b.add(.Get, "/__dev/hmr/{page}", R_DEV_HMR)?
 
+        b.add(.Get, "/mcp", R_MCP_GET)?
+        b.add_with_plan(.Post, "/mcp", R_MCP_POST, http.BodyPlan.Worker {})?
         b.add_with_plan(.Post, "/", R_SQS_POST, http.BodyPlan.Worker {})?
         b.add_with_plan(.Post, "/{name}", R_SQS_QUEUE_POST, http.BodyPlan.Worker {})?
 
@@ -183,6 +190,10 @@ pub layer SmqApp(
             handle_dev_css(cfg, req.param(0u64) ?? "dashboard")
         } else if rid == R_DEV_HMR {
             handle_dev_hmr(cfg, req.param(0u64) ?? "dashboard")
+        } else if rid == R_MCP_GET {
+            http.Response.empty(405u16).with_header("Allow", "POST, OPTIONS")
+        } else if rid == R_MCP_POST {
+            handle_mcp_post(req, cfg, engine, now_ms)
         } else if rid == R_SQS_POST || rid == R_SQS_QUEUE_POST {
             handle_sqs_post(req, cfg, engine, now_ms)
         } else if rid == R_DASHBOARD {

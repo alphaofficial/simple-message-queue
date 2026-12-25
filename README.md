@@ -8,6 +8,7 @@ An AWS SQS-compatible message queue server with pluggable storage backends and a
 - [Storage Backends](#storage-backends)
 - [Configuration](#configuration)
 - [Client Usage](#client-usage)
+- [MCP Server](#mcp-server)
 - [Supported SQS Operations](#supported-sqs-operations)
 - [Development & Testing](#development--testing)
 - [License](#license)
@@ -99,6 +100,27 @@ for (const message of Messages) {
   }));
 }
 ```
+
+## MCP Server
+
+Simple Message Queue exposes a built-in Streamable HTTP [Model Context Protocol](https://modelcontextprotocol.io/) endpoint at `POST /mcp` for AI agents.
+
+```json
+{
+  "mcpServers": {
+    "simple-message-queue": {
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer <access_key_id>:<secret_access_key>"
+      }
+    }
+  }
+}
+```
+
+- **Auth:** `Authorization: Bearer <access_key_id>:<secret_access_key>` (or `X-API-Key`) using any active Access Key created in the console, or admin credentials.
+- **Tools:** `list_queues`, `get_queue`, `create_queue`, `delete_queue`, `purge_queue`, `send_message`, `receive_messages`, `delete_message`, `peek_messages`, `redrive_dlq`.
+- **Resources:** `smq://queues` and `smq://queues/{name}`.
 
 ## Supported SQS Operations
 
