@@ -1,0 +1,154 @@
+namespace smq_storage_pg;
+
+/// One connection for each of the server's 8 workers, its event loop and its sweeper.
+priv const MAX_CONNECTIONS: u64 = 10u64
+priv const IDLE_TTL_NS: u64 = 300000000000u64
+priv const MAX_LIFETIME_NS: u64 = 1800000000000u64
+priv const LEASE_TIMEOUT_NS: i64 = 10000000000
+priv const LEASE_RETRY_NS: i64 = 2000000
+
+priv linear struct Lease {
+    conn: Option<pg.Conn>
+    ticket: pool.LeaseTicket
+}
+
+/// Creates the schema, then returns a pool that opens connections as they are needed.
+priv fn open_connection_pool(config: pg.Config, qschema: str) -> std.sync.Shared<std.sync.Mutex<pool.Pool<pg.Conn>>> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { smq_core.StorageError } {
+    let conn = try { pg.connect(config)? } catch { e => fail map_pg_err(e) }
+    let schema_ready: Result<(), smq_core.StorageError> = try init_pg_schema(mut conn, qschema)
+    conn.close()
+    schema_ready?
+
+    let connections = try {
+        pool.Pool.new<pg.Conn>(pool.Config { max_size: MAX_CONNECTIONS, idle_ttl_ns: IDLE_TTL_NS, max_lifetime_ns: MAX_LIFETIME_NS })?
+    } catch {
+        _ => fail .Backend { detail: "Invalid PostgreSQL pool configuration" }
+    }
+    std.sync.Shared.new_mutex(move connections)
+}
+
+priv fn close_connection_pool(move connections: std.sync.Shared<std.sync.Mutex<pool.Pool<pg.Conn>>>) needs { std.sys.Net, std.sys.Poll } {
+    std.sync.Shared.release_mutex_with(move connections) { move p =>
+        close_connections(pool.Pool.into_idle(move p))
+    }
+}
+
+priv fn close_connections(move conns: Vec<pg.Conn>) needs { std.sys.Net, std.sys.Poll } {
+    for conn in move conns {
+        pg.Conn.close(move conn)
+    }
+}
+
+priv fn now_ns() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns
+}
+
+/// Takes a connection, opening one when none is idle. Waits while every connection is in use.
+priv fn lease_connection(
+    connections: std.sync.Shared<std.sync.Mutex<pool.Pool<pg.Conn>>>,
+    config: pg.Config,
+) -> (pg.Conn, pool.LeaseTicket) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { smq_core.StorageError } {
+    let deadline = now_ns() + LEASE_TIMEOUT_NS
+    let lease = loop () {
+        let acquired: Option<Lease> = std.sync.Shared.with_mutex(connections) { mut p =>
+            try {
+                match move p.acquire(now_ns().to_u64())? {
+                    .Reused { value, ticket } => .Some(Lease { conn: .Some(move value), ticket: move ticket })
+                    .Create { ticket } => .Some(Lease { conn: .None, ticket: move ticket })
+                }
+            } catch {
+                pool.Error.Full => .None
+                _ => fail .Backend { detail: "PostgreSQL connection pool is closed" }
+            }
+        }
+        match move acquired {
+            .Some(l) => break move l
+            .None => {
+                if now_ns() > deadline {
+                    fail .Backend { detail: "Timed out waiting for a PostgreSQL connection" }
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: LEASE_RETRY_NS })
+                continue()
+            }
+        }
+    }
+    close_connections(std.sync.Shared.with_mutex(connections) { mut p => p.drain_retired() })
+
+    let Lease { conn, ticket } = move lease
+    match move conn {
+        .Some(existing) => (move existing, move ticket)
+        .None => {
+            let opened: Result<pg.Conn, pg.Error> = try pg.connect(config)
+            match move opened {
+                .Ok(fresh) => (move fresh, move ticket)
+                .Err(e) => {
+                    std.sync.Shared.with_mutex(connections) { mut p => p.discard(move ticket) }
+                    fail map_pg_err(e)
+                }
+            }
+        }
+    }
+}
+
+/// Puts a connection back, or closes it when it is broken or stuck in a transaction.
+priv fn return_connection(
+    connections: std.sync.Shared<std.sync.Mutex<pool.Pool<pg.Conn>>>,
+    move conn: pg.Conn,
+    move ticket: pool.LeaseTicket,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let is_healthy = !conn.is_closed() && conn.tx_status() is .Idle
+    let rejected = std.sync.Shared.with_mutex(connections) { mut p =>
+        p.release_if_healthy(move ticket, move conn, is_healthy, now_ns().to_u64())
+    }
+    match move rejected {
+        .Some(broken) => pg.Conn.close(move broken)
+        .None => {}
+    }
+}
+
+/// Runs `work` on a pooled connection.
+@inline
+priv fn with_connection<T>(
+    connections: std.sync.Shared<std.sync.Mutex<pool.Pool<pg.Conn>>>,
+    config: pg.Config,
+    work: |mut pg.Conn| -> T fails E,
+) -> T needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { smq_core.StorageError, E } {
+    let (conn, ticket) = lease_connection(connections, config)?
+    defer return_connection(connections, move conn, move ticket)
+    work(mut conn)?
+}
+
+/// Identifies a statement text in each connection's prepared-statement cache (FNV-1a).
+priv fn statement_id(sql: str) -> u64 {
+    let hash = 0xcbf29ce484222325u64
+    for i in 0u64..sql.len() {
+        hash = std.u64.wrapping_mul(hash ^ sql.byte(i).to_u64(), 0x100000001b3u64)
+    }
+    if hash == 0u64 { 1u64 } else { hash }
+}
+
+priv fn run_query(mut conn: pg.Conn, sql: str, params: [pg.Param]) -> pg.QueryResult needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    conn.query(sql, params, statement_id(sql), .Auto)?
+}
+
+priv fn run_exec(mut conn: pg.Conn, sql: str, params: [pg.Param]) -> i64 needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    conn.exec(sql, params, statement_id(sql), .Auto)?
+}
+
+priv fn add_query(mut batch: pg.Pipeline, sql: str, move params: Vec<pg.Param>) {
+    batch.add_query_stmt(sql, move params, statement_id(sql), .Auto)
+}
+
+/// Sends the batch in one round trip. Its statements commit together or not at all.
+priv fn run_batch(mut conn: pg.Conn, move batch: pg.Pipeline) -> Vec<pg.QueryResult> needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let outcomes = conn.run_pipeline(move batch)?
+    let results: Vec<pg.QueryResult> = []
+    for i in 0u64..outcomes.len() {
+        match outcomes[i] {
+            .Query(result) => results.push(result.clone())
+            .Error(server) => fail .Server(server.clone())
+            _ => fail .Protocol("Batch statement did not complete")
+        }
+    }
+    results
+}

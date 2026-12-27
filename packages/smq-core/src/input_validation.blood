@@ -1,0 +1,303 @@
+namespace smq_core;
+
+pub const MAX_DELAY_SECONDS: u32 = 900u32
+
+priv struct AttributeRange {
+    name: str
+    min: u64
+    max: u64
+}
+
+/// Rejects numeric queue attributes that are malformed or out of range. Empty values are treated as unset.
+pub fn validate_queue_attributes(attributes: Map<str, str>) -> () fails { SqsError } {
+    validate_queue_attribute_names(attributes)?
+    let ranges = [
+        AttributeRange { name: "VisibilityTimeout", min: 0u64, max: MAX_VISIBILITY_TIMEOUT_SECONDS.to_u64() },
+        AttributeRange { name: "DelaySeconds", min: 0u64, max: MAX_DELAY_SECONDS.to_u64() },
+        AttributeRange { name: "MessageRetentionPeriod", min: 60u64, max: DEFAULT_MESSAGE_RETENTION_PERIOD.to_u64() },
+        AttributeRange { name: "ReceiveMessageWaitTimeSeconds", min: 0u64, max: MAX_WAIT_TIME_SECONDS.to_u64() },
+        AttributeRange { name: "MaximumMessageSize", min: MIN_MESSAGE_SIZE_LIMIT_BYTES, max: MAX_MESSAGE_SIZE_BYTES },
+        AttributeRange { name: "MaxReceiveCount", min: 1u64, max: 1000u64 },
+    ]
+    for i in 0u64..ranges.len() {
+        let range = ranges[i]
+        let value = attributes.get_cloned(range.name) ?? ""
+        if value.is_empty() {
+            continue
+        }
+        let parsed: Option<u64> = try {
+            .Some(std.num.parse_u64(value)?)
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => .None
+        }
+        if parsed is .Some(n) && n >= range.min && n <= range.max {
+            continue
+        }
+        fail sqs_bad_request("InvalidAttributeValue", "Invalid value for the parameter ${range.name}. Must be an integer from ${range.min} to ${range.max}.")
+    }
+}
+
+/// The W3C XML character set SQS accepts in message text.
+priv fn is_allowed_text(text: str) -> bool {
+    for c in text.chars() {
+        let allowed = c == 0x9u32
+            || c == 0xAu32
+            || c == 0xDu32
+            || (c >= 0x20u32 && c <= 0xD7FFu32)
+            || (c >= 0xE000u32 && c <= 0xFFFDu32)
+            || c >= 0x10000u32
+        if !allowed {
+            return false
+        }
+    }
+    true
+}
+
+pub fn validate_message_text(body: str, attributes: Map<str, MessageAttribute>) -> () fails { SqsError } {
+    if !is_allowed_text(body) {
+        fail sqs_bad_request("InvalidMessageContents", "The message contains characters outside the allowed set")
+    }
+    let names = attributes.keys_view()
+    for i in 0u64..names.len() {
+        let .Some(attribute) = attributes.get_view(names[i]) else { continue }
+        if !is_allowed_text(names[i]) || !is_allowed_text(attribute.data_type) || !is_allowed_text(attribute.string_value ?? "") {
+            fail sqs_bad_request("InvalidMessageContents", "A message attribute contains characters outside the allowed set")
+        }
+    }
+}
+
+pub struct RedrivePolicy {
+    pub dead_letter_queue_name: str
+    pub max_receive_count: u32
+}
+
+/// Parses a RedrivePolicy. SQS accepts maxReceiveCount as a number or a string and defaults it to 10.
+pub fn parse_redrive_policy(policy: str) -> RedrivePolicy fails { SqsError } {
+    let (target_arn, count_text) = try {
+        let fields = std.json.Cursor.new(std.bytes.of_str(policy))
+        let count = if fields.opt_field("maxReceiveCount")? is .Some(value) {
+            std.text.from_utf8_slice(value.raw()?) ?? ""
+        } else {
+            "10"
+        }
+        (fields.str_or("deadLetterTargetArn", "")?, count)
+    } catch {
+        std.json.Bad { .. } => fail sqs_bad_request("InvalidAttributeValue", "RedrivePolicy must be a JSON object")
+    }
+    if target_arn.split(":").len() != 6u64 || queue_name_from_arn(target_arn).is_empty() {
+        fail sqs_bad_request("InvalidAttributeValue", "RedrivePolicy deadLetterTargetArn must be a queue ARN")
+    }
+    let max_receive_count = try {
+        std.num.parse_u64(count_text.replace("\"", ""))?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0u64
+    }
+    if max_receive_count == 0u64 || max_receive_count > 1000u64 {
+        fail sqs_bad_request("InvalidAttributeValue", "RedrivePolicy maxReceiveCount must be an integer from 1 to 1000")
+    }
+    RedrivePolicy {
+        dead_letter_queue_name: queue_name_from_arn(target_arn),
+        max_receive_count: max_receive_count.to_u32(),
+    }
+}
+
+priv fn is_name_character(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+}
+
+/// Up to 80 letters, digits, hyphens and underscores: the format of queue names and batch entry ids.
+priv fn is_plain_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 80u64 {
+        return false
+    }
+    for i in 0u64..name.len() {
+        if !is_name_character(name.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn validate_queue_name(name: str) -> () fails { SqsError } {
+    let base = if is_fifo_queue(name) { name[0..name.len() - 5].clone() } else { name.clone() }
+    if name.len() > 80u64 || !is_plain_name(base) {
+        fail sqs_bad_request("InvalidParameterValue", "Queue names can include only letters, digits, hyphens and underscores, up to 80 characters. FIFO queue names end with .fifo.")
+    }
+}
+
+pub fn validate_batch_entry_ids(ids: Vec<str>) -> () fails { SqsError } {
+    if ids.is_empty() {
+        fail sqs_bad_request("EmptyBatchRequest", "There should be at least one entry in the request")
+    }
+    if ids.len() > MAX_BATCH_SIZE {
+        fail sqs_bad_request("TooManyEntriesInBatchRequest", "Maximum number of entries per request is ${MAX_BATCH_SIZE}. You have sent ${ids.len()}.")
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0u64..ids.len() {
+        if !is_plain_name(ids[i]) {
+            fail sqs_bad_request("InvalidBatchEntryId", "A batch entry id can only contain letters, digits, hyphens and underscores, up to 80 characters")
+        }
+        if !seen.insert(ids[i].clone()) {
+            fail sqs_bad_request("BatchEntryIdsNotDistinct", "Id ${ids[i]} repeated")
+        }
+    }
+}
+
+pub fn validate_range(name: str, value: u32, min: u32, max: u32) -> () fails { SqsError } {
+    if value < min || value > max {
+        fail sqs_bad_request("InvalidParameterValue", "Value ${value} for parameter ${name} is invalid. Reason: Must be between ${min} and ${max}, if provided.")
+    }
+}
+
+/// Group and deduplication ids hold 1 to 128 letters, digits and ASCII punctuation.
+pub fn validate_message_token(name: str, token: str) -> () fails { SqsError } {
+    let valid = !token.is_empty() && token.len() <= 128u64
+    for i in 0u64..token.len() {
+        if token.byte(i) < '!' || token.byte(i) > '~' {
+            valid = false
+        }
+    }
+    if !valid {
+        fail sqs_bad_request("InvalidParameterValue", "${name} must be 1 to 128 alphanumeric or punctuation characters")
+    }
+}
+
+priv fn is_valid_attribute_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 256u64 {
+        return false
+    }
+    for i in 0u64..name.len() {
+        if !is_name_character(name.byte(i)) && name.byte(i) != '.' {
+            return false
+        }
+    }
+    let folded = ascii_lower(name)
+    !(name.starts_with(".") || name.ends_with(".") || name.contains("..") || folded.starts_with("aws.") || folded.starts_with("amazon."))
+}
+
+/// Accepts an optional sign, digits with at most one decimal point, and an optional exponent.
+priv fn is_number(text: str) -> bool {
+    let digits = 0u64
+    let seen_point = false
+    let i = if text.starts_with("-") || text.starts_with("+") { 1u64 } else { 0u64 }
+    while i < text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' {
+            digits += 1u64
+        } else if c == '.' && !seen_point {
+            seen_point = true
+        } else {
+            break
+        }
+        i += 1u64
+    }
+    if digits == 0u64 {
+        return false
+    }
+    if i == text.len() {
+        return true
+    }
+    if text.byte(i) != 'e' && text.byte(i) != 'E' {
+        return false
+    }
+    let exponent = text[i + 1..text.len()].clone().replace("+", "")
+    try {
+        std.num.parse_i64(exponent)?
+        true
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => false
+    }
+}
+
+pub fn validate_message_attributes(attributes: Map<str, MessageAttribute>) -> () fails { SqsError } {
+    let names = attributes.keys_view()
+    if names.len() > MAX_MESSAGE_ATTRIBUTES {
+        fail sqs_bad_request("InvalidParameterValue", "Number of message attributes [${names.len()}] exceeds the allowed maximum [${MAX_MESSAGE_ATTRIBUTES}]")
+    }
+    for i in 0u64..names.len() {
+        let name = names[i]
+        let .Some(attribute) = attributes.get_view(name) else { continue }
+        if !is_valid_attribute_name(name) {
+            fail sqs_bad_request("InvalidParameterValue", "Invalid message attribute name: ${name}")
+        }
+        let base_type = attribute.data_type.split(".")[0].clone()
+        if attribute.data_type.len() > 256u64 || (base_type != "String" && base_type != "Number" && base_type != "Binary") {
+            fail sqs_bad_request("InvalidParameterValue", "The type of message attribute '${name}' is invalid. You must use only the following supported type prefixes: Binary, Number, String.")
+        }
+        let text = attribute.string_value ?? ""
+        let has_value = if base_type == "Binary" {
+            attribute.binary_value is .Some(bytes) && !bytes.is_empty()
+        } else {
+            !text.is_empty()
+        }
+        if !has_value {
+            fail sqs_bad_request("InvalidParameterValue", "The message attribute '${name}' must contain a non-empty value of type '${attribute.data_type}'")
+        }
+        if base_type == "Number" && !is_number(text) {
+            fail sqs_bad_request("InvalidParameterValue", "Can't cast the value of message attribute '${name}' to a number")
+        }
+    }
+}
+
+/// Bytes that count toward the message size limit: the body plus every attribute name, type and value.
+pub fn message_size_bytes(body: str, attributes: Map<str, MessageAttribute>) -> u64 {
+    let size = body.len()
+    let names = attributes.keys_view()
+    for i in 0u64..names.len() {
+        let .Some(attribute) = attributes.get_view(names[i]) else { continue }
+        size += names[i].len() + attribute.data_type.len() + (attribute.string_value ?? "").len()
+        if attribute.binary_value is .Some(bytes) {
+            size += bytes.len()
+        }
+    }
+    size
+}
+
+priv fn require_choice(attributes: Map<str, str>, name: str, choices: Vec<str>) -> () fails { SqsError } {
+    let value = attributes.get_cloned(name) ?? ""
+    if !value.is_empty() && !choices.contains(value) {
+        fail sqs_bad_request("InvalidAttributeValue", "Invalid value for the parameter ${name}. Must be one of: ${std.text.join(choices, ", ")}.")
+    }
+}
+
+/// SQS attribute names, plus DeadLetterQueueName and MaxReceiveCount as shorthand for a RedrivePolicy.
+priv const QUEUE_ATTRIBUTE_NAMES: str = "All,Policy,VisibilityTimeout,MaximumMessageSize,MessageRetentionPeriod,ApproximateNumberOfMessages,ApproximateNumberOfMessagesNotVisible,CreatedTimestamp,LastModifiedTimestamp,QueueArn,ApproximateNumberOfMessagesDelayed,DelaySeconds,ReceiveMessageWaitTimeSeconds,RedrivePolicy,FifoQueue,ContentBasedDeduplication,KmsMasterKeyId,KmsDataKeyReusePeriodSeconds,DeduplicationScope,FifoThroughputLimit,RedriveAllowPolicy,SqsManagedSseEnabled,DeadLetterQueueName,MaxReceiveCount"
+
+pub fn validate_queue_attribute_names(attributes: Map<str, str>) -> () fails { SqsError } {
+    let known = QUEUE_ATTRIBUTE_NAMES.split(",")
+    let names = attributes.keys_view()
+    for i in 0u64..names.len() {
+        if !known.contains(names[i]) {
+            fail sqs_bad_request("InvalidAttributeName", "Unknown Attribute ${names[i]}.")
+        }
+    }
+    for flag in ["FifoQueue", "ContentBasedDeduplication", "SqsManagedSseEnabled"] {
+        require_choice(attributes, flag, ["true", "false"])?
+    }
+    require_choice(attributes, "DeduplicationScope", ["queue", "messageGroup"])?
+    require_choice(attributes, "FifoThroughputLimit", ["perQueue", "perMessageGroupId"])?
+}
+
+pub fn validate_queue_tags(tags: Map<str, str>) -> () fails { SqsError } {
+    let keys = tags.keys_view()
+    for i in 0u64..keys.len() {
+        let key_length = character_count(keys[i])
+        if key_length == 0u64 || key_length > MAX_TAG_KEY_CHARACTERS {
+            fail sqs_bad_request("InvalidParameterValue", "Tag keys must be 1 to ${MAX_TAG_KEY_CHARACTERS} characters")
+        }
+        if keys[i].starts_with("aws:") || (tags.get_cloned(keys[i]) ?? "").starts_with("aws:") {
+            fail sqs_bad_request("InvalidParameterValue", "Tag keys and values can't start with the reserved prefix aws:")
+        }
+        if character_count(tags.get_cloned(keys[i]) ?? "") > MAX_TAG_VALUE_CHARACTERS {
+            fail sqs_bad_request("InvalidParameterValue", "Tag values must be up to ${MAX_TAG_VALUE_CHARACTERS} characters")
+        }
+    }
+}
+
+priv fn character_count(text: str) -> u64 {
+    let count = 0u64
+    for _ in text.chars() {
+        count += 1u64
+    }
+    count
+}

@@ -363,7 +363,7 @@ pub fn handle_api_create_queue(req: http.Request, engine: smq_engine.SmqEngine) 
         std.json.Bad { .. } => Map.new()
     }
     let res = try {
-        smq_engine.execute(engine, .CreateQueue { name: qname, attributes: attrs })?
+        smq_engine.execute(engine, .CreateQueue { name: qname, attributes: attrs, tags: Map.new() })?
     } catch {
         e => return json_error(e.status, e.message)
     }
@@ -569,7 +569,7 @@ pub fn handle_api_queue_attributes(qname: str, now_ms: i64) -> http.Response nee
     out.push_str(",\"url\":")
     std.json.push_str(mut out, q.url)
     out.push_str(",\"arn\":")
-    std.json.push_str(mut out, "arn:aws:sqs:us-east-1:123456789012:${q.name}")
+    std.json.push_str(mut out, smq_core.queue_arn(q.name))
     out.push_str(",\"fifoQueue\":")
     out.push_str(if q.fifo_queue { "true" } else { "false" })
     out.push_str(",\"contentBasedDeduplication\":")
@@ -633,12 +633,7 @@ pub fn handle_api_purge_queue(qname: str, engine: smq_engine.SmqEngine) -> http.
 pub fn handle_api_redrive(dlq_name: str, req: http.Request, engine: smq_engine.SmqEngine, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
     let c = std.json.Cursor.new(req.body_bytes())
     let msg_id = try { c.str_or("messageId", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
-    let src = try { smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name)? } catch { _ => return json_error(404u16, "No source queue found for DLQ") }
-    let moved = try { smq_core.SmqStorage.redrive_messages(dlq_name, [msg_id], src.clone(), now_ms)? } catch { _ => return json_error(500u16, "Failed to redrive message") }
-    if moved > 0u64 {
-        engine.wait_hub.notify(src)
-    }
-    json_response(200u16, "{\"success\":true,\"moved\":${moved}}")
+    redrive_selected(dlq_name, [msg_id], engine, now_ms)
 }
 
 pub fn handle_api_redrive_batch(dlq_name: str, req: http.Request, engine: smq_engine.SmqEngine, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
@@ -652,12 +647,7 @@ pub fn handle_api_redrive_batch(dlq_name: str, req: http.Request, engine: smq_en
     } catch {
         std.json.Bad { .. } => return json_error(400u16, "Invalid JSON")
     }
-    let src = try { smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name)? } catch { _ => return json_error(404u16, "No source queue found for DLQ") }
-    let moved = try { smq_core.SmqStorage.redrive_messages(dlq_name, ids, src.clone(), now_ms)? } catch { _ => return json_error(500u16, "Failed to redrive messages") }
-    if moved > 0u64 {
-        engine.wait_hub.notify(src)
-    }
-    json_response(200u16, "{\"success\":true,\"moved\":${moved}}")
+    redrive_selected(dlq_name, ids, engine, now_ms)
 }
 
 pub fn handle_api_create_access_key(req: http.Request, now_ms: i64) -> http.Response needs { smq_core.SmqStorage, std.sys.Random } {
@@ -736,4 +726,26 @@ pub fn handle_api_deactivate_access_key(req: http.Request) -> http.Response need
 pub fn handle_api_delete_access_key(id: str) -> http.Response needs { smq_core.SmqStorage } {
     try { smq_core.SmqStorage.delete_access_key(id)? } catch { _ => return json_error(500u16, "Failed to delete access key") }
     json_response(200u16, "{\"success\":true}")
+}
+
+priv fn redrive_selected(dlq_name: str, message_ids: Vec<str>, engine: smq_engine.SmqEngine, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let wanted: Set<str> = Set.new()
+    for i in 0u64..message_ids.len() {
+        wanted.insert(message_ids[i].clone())
+    }
+    let dlq_msgs = try {
+        smq_core.SmqStorage.list_messages_for_dashboard(dlq_name, 500u32)?
+    } catch {
+        e => {
+            let err = smq_engine.map_storage_err(e)
+            return json_error(err.status, err.message)
+        }
+    }
+    let selected = dlq_msgs.filter { m => wanted.contains(m.id) }
+    let outcome = try {
+        smq_engine.redrive_to_sources(engine, dlq_name, selected, now_ms)?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+    json_response(200u16, "{\"success\":true,\"moved\":${outcome.moved}}")
 }

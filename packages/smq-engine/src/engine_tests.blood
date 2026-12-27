@@ -7,7 +7,7 @@ test "engine_fifo_group_locking_and_post_delete_dedup" {
 
         let attrs: Map<str, str> = Map.new()
         attrs.insert("FifoQueue", "true")
-        let res = execute(engine, .CreateQueue { name: "orders.fifo", attributes: attrs })?
+        let res = execute(engine, .CreateQueue { name: "orders.fifo", attributes: attrs, tags: Map.new() })?
         let qurl = match res {
             .CreateQueue { queue_url } => queue_url
             _ => ""
@@ -120,7 +120,7 @@ test "engine_dlq_redrive_and_cascade_delete" {
         let engine = SmqEngine.new("http://localhost:8080")
         defer engine.release()
 
-        let dlq_res = execute(engine, .CreateQueue { name: "jobs-dlq", attributes: Map.new() })?
+        let dlq_res = execute(engine, .CreateQueue { name: "jobs-dlq", attributes: Map.new(), tags: Map.new() })?
         let dlq_url = match dlq_res {
             .CreateQueue { queue_url } => queue_url
             _ => ""
@@ -128,7 +128,7 @@ test "engine_dlq_redrive_and_cascade_delete" {
 
         let main_attrs: Map<str, str> = Map.new()
         main_attrs.insert("RedrivePolicy", "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:123456789012:jobs-dlq\",\"maxReceiveCount\":2}")
-        let main_res = execute(engine, .CreateQueue { name: "jobs", attributes: main_attrs })?
+        let main_res = execute(engine, .CreateQueue { name: "jobs", attributes: main_attrs, tags: Map.new() })?
         let main_url = match main_res {
             .CreateQueue { queue_url } => queue_url
             _ => ""
@@ -204,5 +204,6 @@ test "engine_dlq_redrive_and_cascade_delete" {
 test "mem_storage_passes_shared_storage_contract" {
     provide { std.sys.Random.Live, MemStorage } {
         smq_core.run_storage_contract()?
+        smq_core.run_storage_parity_contract()?
     }
 }

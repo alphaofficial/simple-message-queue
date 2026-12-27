@@ -29,6 +29,32 @@ test "sigv4_sign_and_verify_with_json_body" {
     let tampered = std.bytes.of_str("{\"QueueName\":\"evil-queue\"}")
     assert !verify_aws_signature("POST", "/", "", headers, tampered, "my-secret-key", parsed)
 
+    // A payload hash header for the original body does not vouch for a tampered one
+    headers.insert("x-amz-content-sha256", std.enc.hex_32(std.crypto.sha256(body.view_of())))
+    assert verify_aws_signature("POST", "/", "", headers, body, "my-secret-key", parsed)
+    assert !verify_aws_signature("POST", "/", "", headers, tampered, "my-secret-key", parsed)
+
     // Wrong secret must fail verification
     assert !verify_aws_signature("POST", "/", "", headers, body, "wrong-secret", parsed)
+}
+
+priv fn signature_time_error(timestamp: str, now_ms: i64) -> str {
+    try {
+        validate_signature_time(timestamp, now_ms)?
+        ""
+    } catch {
+        SqsError { message, .. } => message
+    }
+}
+
+test "signature_time_accepts_only_a_fifteen_minute_window" {
+    let signed_at = "20260101T000000Z"
+    let signed_at_ms = 1767225600000i64
+    assert signature_time_error(signed_at, signed_at_ms) == ""
+    assert signature_time_error(signed_at, signed_at_ms + 900000) == ""
+    assert signature_time_error(signed_at, signed_at_ms - 900000) == ""
+    assert signature_time_error(signed_at, signed_at_ms + 900001).starts_with("Signature expired")
+    assert signature_time_error(signed_at, signed_at_ms - 900001).starts_with("Signature not yet current")
+    assert !signature_time_error("", signed_at_ms).is_empty()
+    assert !signature_time_error("Thu, 01 Jan 2026", signed_at_ms).is_empty()
 }

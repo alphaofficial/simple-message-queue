@@ -1,0 +1,368 @@
+namespace smq_core;
+
+pub const CONTRACT_EPOCH_MS: i64 = 4102444800000
+
+priv const DAY_MS: i64 = 86400000
+
+priv fn parity_queue(name: str) -> Queue {
+    default_queue(name, "http://localhost:8080/${name}", CONTRACT_EPOCH_MS)
+}
+
+priv fn parity_message(id: str, queue_name: str, at_ms: i64) -> Message {
+    make_test_msg(id, queue_name, "body-${id}", at_ms, at_ms, 0u32)
+}
+
+priv fn parity_fifo_message(id: str, queue_name: str, group_id: str, sequence: u32, at_ms: i64) -> Message {
+    let msg = parity_message(id, queue_name, at_ms)
+    msg.message_group_id = .Some(group_id.clone())
+    msg.message_deduplication_id = .Some(id.clone())
+    msg.sequence_number = .Some("0000000000000000000${sequence}")
+    msg
+}
+
+priv fn receive_from(queue: Queue, max_messages: u32, visibility_ms: i64, now_ms: i64) -> Vec<Message> needs { SmqStorage } fails { StorageError } {
+    SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: queue.name.clone(),
+        max_messages,
+        visibility_timeout_ms: visibility_ms,
+        now_ms,
+        is_fifo: queue.fifo_queue,
+        max_receive_count: queue.max_receive_count,
+        dlq_name: queue.dead_letter_queue_name.clone(),
+        retention_period_ms: queue.message_retention_period.to_i64() * 1000,
+    })?
+}
+
+priv fn message_ids(messages: Vec<Message>) -> str {
+    let ids: Vec<str> = []
+    for i in 0u64..messages.len() {
+        ids.push(messages[i].id.clone())
+    }
+    std.text.join(ids, ",")
+}
+
+priv fn error_name(e: StorageError) -> str {
+    match e {
+        .QueueAlreadyExists { .. } => "QueueAlreadyExists"
+        .QueueDoesNotExist { .. } => "QueueDoesNotExist"
+        .ReceiptHandleInvalid { .. } => "ReceiptHandleInvalid"
+        .MessageNotInFlight { .. } => "MessageNotInFlight"
+        .MessageNotFound { .. } => "MessageNotFound"
+        .SourceQueueNotFound { .. } => "SourceQueueNotFound"
+        .AccessKeyAlreadyExists { .. } => "AccessKeyAlreadyExists"
+        .Backend { .. } => "Backend"
+    }
+}
+
+priv fn check_queue_listing_is_exact_and_sorted() needs { SmqStorage } fails { StorageError } {
+    for name in ["p_b", "pXa", "P_c", "p_a"] {
+        SmqStorage.create_queue(parity_queue(name))?
+    }
+    let listed = SmqStorage.list_queues("p_")?
+    let names: Vec<str> = []
+    for i in 0u64..listed.len() {
+        names.push(listed[i].name.clone())
+    }
+    assert std.text.join(names, ",") == "p_a,p_b"
+    let everything = SmqStorage.list_queues("")?
+    for i in 1u64..everything.len() {
+        assert everything[i - 1].name < everything[i].name
+    }
+    for name in ["p_b", "pXa", "P_c", "p_a"] {
+        SmqStorage.delete_queue(name)?
+    }
+}
+
+priv fn check_errors_match() needs { SmqStorage } fails { StorageError } {
+    let queue = parity_queue("p-errors")
+    SmqStorage.create_queue(queue)?
+    let duplicate = try { SmqStorage.create_queue(queue)?; "none" } catch { e => error_name(e) }
+    assert duplicate == "QueueAlreadyExists"
+    let update_missing = try { SmqStorage.update_queue_attributes(parity_queue("p-missing"))?; "none" } catch { e => error_name(e) }
+    assert update_missing == "QueueDoesNotExist"
+    assert SmqStorage.get_queue("p-missing")?.is_none()
+    let send_missing = try { SmqStorage.send_message(parity_message("lost", "p-missing", CONTRACT_EPOCH_MS), 0)?; "none" } catch { e => error_name(e) }
+    assert send_missing == "QueueDoesNotExist"
+    let batch_missing = try { SmqStorage.send_message_batch([parity_message("lost", "p-missing", CONTRACT_EPOCH_MS)], 0)?; "none" } catch { e => error_name(e) }
+    assert batch_missing == "QueueDoesNotExist"
+
+    SmqStorage.send_message(parity_message("e1", "p-errors", CONTRACT_EPOCH_MS), 0)?
+    let redrive_missing = try { SmqStorage.redrive_messages("p-errors", ["e1"], "p-missing", CONTRACT_EPOCH_MS)?; "none" } catch { e => error_name(e) }
+    assert redrive_missing == "QueueDoesNotExist"
+    assert message_ids(SmqStorage.list_messages_for_dashboard("p-errors", 10u32)?) == "e1"
+
+    let first = receive_from(queue, 1u32, 0, CONTRACT_EPOCH_MS)?
+    let second = receive_from(queue, 1u32, 1000, CONTRACT_EPOCH_MS)?
+    let stale_delete = try { SmqStorage.delete_message("p-errors", first[0].receipt_handle)?; "none" } catch { e => error_name(e) }
+    assert stale_delete == "ReceiptHandleInvalid"
+    assert SmqStorage.delete_message_batch("p-errors", [first[0].receipt_handle.clone()])?.is_empty()
+    SmqStorage.delete_message("p-errors", second[0].receipt_handle)?
+    let hide_deleted = try { SmqStorage.change_visibility("p-errors", second[0].receipt_handle, CONTRACT_EPOCH_MS + 1, CONTRACT_EPOCH_MS)?; "none" } catch { e => error_name(e) }
+    assert hide_deleted == "ReceiptHandleInvalid"
+    assert SmqStorage.list_messages_for_dashboard("p-errors", 10u32)?.is_empty()
+    SmqStorage.delete_queue("p-errors")?
+}
+
+priv fn check_message_order() needs { SmqStorage } fails { StorageError } {
+    let standard = parity_queue("p-order")
+    SmqStorage.create_queue(standard)?
+    SmqStorage.send_message(parity_message("o-c", "p-order", CONTRACT_EPOCH_MS + 5), 0)?
+    SmqStorage.send_message(parity_message("o-b", "p-order", CONTRACT_EPOCH_MS), 0)?
+    SmqStorage.send_message(parity_message("o-a", "p-order", CONTRACT_EPOCH_MS), 0)?
+    assert message_ids(SmqStorage.list_messages_for_dashboard("p-order", 10u32)?) == "o-c,o-b,o-a"
+    assert message_ids(SmqStorage.list_messages_for_dashboard("p-order", 1u32)?) == "o-c"
+    assert message_ids(receive_from(standard, 10u32, 1000, CONTRACT_EPOCH_MS + 10)?) == "o-a,o-b,o-c"
+    SmqStorage.delete_queue("p-order")?
+
+    let fifo = parity_queue("p-order.fifo")
+    fifo.fifo_queue = true
+    SmqStorage.create_queue(fifo)?
+    SmqStorage.send_message(parity_fifo_message("f1", "p-order.fifo", "zebra", 1u32, CONTRACT_EPOCH_MS), 0)?
+    SmqStorage.send_message(parity_fifo_message("f2", "p-order.fifo", "apple", 2u32, CONTRACT_EPOCH_MS), 0)?
+    SmqStorage.send_message(parity_fifo_message("f3", "p-order.fifo", "zebra", 3u32, CONTRACT_EPOCH_MS), 0)?
+    assert message_ids(SmqStorage.list_messages_for_dashboard("p-order.fifo", 10u32)?) == "f3,f2,f1"
+    assert message_ids(receive_from(fifo, 10u32, 1000, CONTRACT_EPOCH_MS)?) == "f1,f2,f3"
+    SmqStorage.delete_queue("p-order.fifo")?
+}
+
+priv fn check_message_content_round_trips() needs { SmqStorage } fails { StorageError } {
+    let queue = parity_queue("p-content")
+    queue.attributes.insert("MaximumMessageSize", "2048")
+    queue.tags.insert("team", "payments \u{e9}")
+    SmqStorage.create_queue(queue)?
+    queue.tags.insert("env", "")
+    SmqStorage.update_queue_attributes(queue)?
+    let stored_queue = SmqStorage.get_queue("p-content")?
+    let .Some(read_back) = stored_queue else { assert false; return }
+    assert (read_back.attributes.get_cloned("MaximumMessageSize") ?? "") == "2048"
+    assert read_back.dead_letter_queue_name.is_none()
+    assert read_back.tags.len() == 2u64
+    assert (read_back.tags.get_cloned("team") ?? "") == "payments \u{e9}"
+    assert read_back.tags.contains("env")
+
+    let body = "line\n\ttab \"quoted\" \\ 'single' % _ \u{e9}\u{1f600}"
+    let msg = make_test_msg("content", "p-content", body, CONTRACT_EPOCH_MS, CONTRACT_EPOCH_MS, 0u32)
+    msg.message_group_id = .Some("")
+    msg.message_deduplication_id = .Some("")
+    msg.message_attributes.insert("text", MessageAttribute { data_type: "String", string_value: .Some("a\"b"), binary_value: .None })
+    msg.message_attributes.insert("raw", MessageAttribute { data_type: "Binary", string_value: .Some(""), binary_value: .Some([0u8, 255u8, 7u8]) })
+    SmqStorage.send_message(msg, 0)?
+    let got = receive_from(queue, 1u32, 1000, CONTRACT_EPOCH_MS)?
+    assert got.len() == 1u64
+    assert got[0].body == body
+    assert got[0].message_group_id.is_none()
+    assert got[0].message_deduplication_id.is_none()
+    assert got[0].message_attributes.get_cloned("text") == .Some(MessageAttribute { data_type: "String", string_value: .Some("a\"b"), binary_value: .None })
+    assert got[0].message_attributes.get_cloned("raw") == .Some(MessageAttribute { data_type: "Binary", string_value: .None, binary_value: .Some([0u8, 255u8, 7u8]) })
+    SmqStorage.delete_queue("p-content")?
+}
+
+priv fn check_large_queues_are_fully_visible() needs { SmqStorage } fails { StorageError } {
+    let queue = parity_queue("p-large")
+    SmqStorage.create_queue(queue)?
+    for batch in 0u64..52u64 {
+        let messages: Vec<Message> = []
+        for i in 0u64..10u64 {
+            messages.push(parity_message("l-${batch}-${i}", "p-large", CONTRACT_EPOCH_MS))
+        }
+        SmqStorage.send_message_batch(messages, 0)?
+    }
+    let seen: Set<str> = Set.new()
+    for _ in 0u64..15u64 {
+        let got = receive_from(queue, 10u32, 60000, CONTRACT_EPOCH_MS)?
+        assert got.len() == 10u64
+        for i in 0u64..got.len() {
+            seen.insert(got[i].id.clone())
+        }
+    }
+    assert seen.len() == 150u64
+    assert SmqStorage.get_queue_stats("p-large", CONTRACT_EPOCH_MS)? == QueueStats { available: 370u64, in_flight: 150u64, delayed: 0u64 }
+    SmqStorage.delete_queue("p-large")?
+    SmqStorage.create_queue(queue)?
+    assert SmqStorage.list_messages_for_dashboard("p-large", 10u32)?.is_empty()
+
+    let big_body = std.bytes.Bytes.with_capacity(300000u64)
+    for _ in 0u64..300000u64 {
+        big_body.push_byte('x')
+    }
+    let big_text = big_body.to_str() ?? ""
+    for i in 0u64..5u64 {
+        SmqStorage.send_message(make_test_msg("big-${i}", "p-large", big_text, CONTRACT_EPOCH_MS, CONTRACT_EPOCH_MS, 0u32), 0)?
+    }
+    assert SmqStorage.get_queue_stats("p-large", CONTRACT_EPOCH_MS)?.available == 5u64
+    assert SmqStorage.list_messages_for_dashboard("p-large", 10u32)?.len() == 5u64
+    SmqStorage.purge_queue("p-large")?
+    assert SmqStorage.get_queue_stats("p-large", CONTRACT_EPOCH_MS)?.available == 0u64
+    SmqStorage.delete_queue("p-large")?
+}
+
+priv fn check_sweep_moves_exhausted_messages() needs { SmqStorage } fails { StorageError } {
+    let queue = parity_queue("p-sweep")
+    queue.dead_letter_queue_name = .Some("p-sweep-dlq")
+    queue.max_receive_count = 1u32
+    SmqStorage.create_queue(parity_queue("p-sweep-dlq"))?
+    SmqStorage.create_queue(queue)?
+    for id in ["s1", "s2", "s3"] {
+        SmqStorage.send_message(parity_message(id, "p-sweep", CONTRACT_EPOCH_MS), 0)?
+    }
+    assert receive_from(queue, 2u32, 1000, CONTRACT_EPOCH_MS)?.len() == 2u64
+    assert SmqStorage.sweep_dlq(CONTRACT_EPOCH_MS + 999, 100u32)? == 0u64
+    assert SmqStorage.sweep_dlq(CONTRACT_EPOCH_MS + 1000, 1u32)? == 1u64
+    assert SmqStorage.sweep_dlq(CONTRACT_EPOCH_MS + 1000, 100u32)? == 1u64
+    assert message_ids(SmqStorage.list_messages_for_dashboard("p-sweep-dlq", 10u32)?) == "s2,s1"
+    assert message_ids(SmqStorage.list_messages_for_dashboard("p-sweep", 10u32)?) == "s3"
+
+    SmqStorage.delete_queue("p-sweep")?
+    assert SmqStorage.get_queue("p-sweep-dlq")?.is_none()
+    SmqStorage.create_queue(parity_queue("p-sweep-dlq"))?
+    assert SmqStorage.list_messages_for_dashboard("p-sweep-dlq", 10u32)?.is_empty()
+    SmqStorage.delete_queue("p-sweep-dlq")?
+}
+
+priv fn send_with_dedup(id: str, at_ms: i64) -> SendOutcome needs { SmqStorage } fails { StorageError } {
+    let msg = parity_fifo_message(id, "p-dedup.fifo", "g", 1u32, at_ms)
+    msg.deduplication_hash = .Some("same")
+    SmqStorage.send_message(msg, 300000)?
+}
+
+priv fn check_deduplication_window() needs { SmqStorage } fails { StorageError } {
+    let queue = parity_queue("p-dedup.fifo")
+    queue.fifo_queue = true
+    SmqStorage.create_queue(queue)?
+    let sent_at = CONTRACT_EPOCH_MS + 700
+    assert send_with_dedup("d1", sent_at)? == .Inserted
+    SmqStorage.purge_queue("p-dedup.fifo")?
+    assert SmqStorage.sweep_expired(sent_at + 299999, 100u32)? == 0u64
+    assert send_with_dedup("d2", sent_at + 299999)? is .Deduplicated { .. }
+    assert send_with_dedup("d3", sent_at + 300000)? == .Inserted
+
+    SmqStorage.delete_queue("p-dedup.fifo")?
+    SmqStorage.create_queue(queue)?
+    assert send_with_dedup("d4", sent_at + 300001)? == .Inserted
+    SmqStorage.delete_queue("p-dedup.fifo")?
+}
+
+priv fn check_retention() needs { SmqStorage } fails { StorageError } {
+    let fifo = parity_queue("p-expire.fifo")
+    fifo.fifo_queue = true
+    fifo.message_retention_period = 60u32
+    SmqStorage.create_queue(fifo)?
+    SmqStorage.send_message(parity_fifo_message("x1", "p-expire.fifo", "g", 1u32, CONTRACT_EPOCH_MS), 0)?
+    SmqStorage.send_message(parity_fifo_message("x2", "p-expire.fifo", "g", 2u32, CONTRACT_EPOCH_MS + 30000), 0)?
+    assert message_ids(receive_from(fifo, 1u32, DAY_MS, CONTRACT_EPOCH_MS)?) == "x1"
+    assert message_ids(receive_from(fifo, 1u32, 1000, CONTRACT_EPOCH_MS + 60000)?) == "x2"
+    assert SmqStorage.sweep_expired(CONTRACT_EPOCH_MS + 90000, 100u32)? == 1u64
+    SmqStorage.delete_queue("p-expire.fifo")?
+
+    let unlimited = parity_queue("p-keep")
+    unlimited.message_retention_period = 0u32
+    SmqStorage.create_queue(unlimited)?
+    SmqStorage.send_message(parity_message("k1", "p-keep", CONTRACT_EPOCH_MS), 0)?
+    assert SmqStorage.sweep_expired(CONTRACT_EPOCH_MS + DAY_MS, 100u32)? == 0u64
+    assert message_ids(receive_from(unlimited, 1u32, 1000, CONTRACT_EPOCH_MS + DAY_MS)?) == "k1"
+    SmqStorage.delete_queue("p-keep")?
+}
+
+priv fn check_source_queue_lookup() needs { SmqStorage } fails { StorageError } {
+    SmqStorage.create_queue(parity_queue("p-link-dlq"))?
+    for name in ["p-link-b", "p-link-a"] {
+        let source = parity_queue(name)
+        source.dead_letter_queue_name = .Some("p-link-dlq")
+        SmqStorage.create_queue(source)?
+    }
+    assert SmqStorage.get_source_queue_for_dlq("p-link-dlq")? == "p-link-a"
+    SmqStorage.delete_queue("p-link-a")?
+    SmqStorage.delete_queue("p-link-b")?
+    let unlinked = try { SmqStorage.get_source_queue_for_dlq("p-link-dlq")? } catch { e => error_name(e) }
+    assert unlinked == "SourceQueueNotFound"
+}
+
+priv fn parity_access_key(id: str, created_at_ms: i64) -> AccessKey {
+    AccessKey {
+        access_key_id: id.clone(),
+        secret_access_key: "secret-${id}",
+        name: id.clone(),
+        description: "",
+        active: true,
+        created_at_ms,
+        last_used_at_ms: .None,
+    }
+}
+
+priv fn check_access_keys() needs { SmqStorage } fails { StorageError } {
+    SmqStorage.create_access_key(parity_access_key("PARITY-B", CONTRACT_EPOCH_MS))?
+    SmqStorage.create_access_key(parity_access_key("PARITY-A", CONTRACT_EPOCH_MS))?
+    SmqStorage.create_access_key(parity_access_key("PARITY-C", CONTRACT_EPOCH_MS + 1))?
+    let keys = SmqStorage.list_access_keys()?
+    let ids: Vec<str> = []
+    for i in 0u64..keys.len() {
+        ids.push(keys[i].access_key_id.clone())
+    }
+    assert std.text.join(ids, ",") == "PARITY-C,PARITY-A,PARITY-B"
+
+    let replacement = parity_access_key("PARITY-A", CONTRACT_EPOCH_MS)
+    replacement.secret_access_key = "overwritten"
+    let duplicate = try { SmqStorage.create_access_key(replacement)?; "none" } catch { e => error_name(e) }
+    assert duplicate == "AccessKeyAlreadyExists"
+    let kept = SmqStorage.get_access_key("PARITY-A")?
+    assert kept is .Some(k) && k.secret_access_key == "secret-PARITY-A"
+
+    for id in ["PARITY-A", "PARITY-B", "PARITY-C"] {
+        SmqStorage.delete_access_key(id)?
+    }
+    SmqStorage.touch_access_key("PARITY-A", CONTRACT_EPOCH_MS)?
+    SmqStorage.deactivate_access_key("PARITY-A")?
+    assert SmqStorage.get_access_key("PARITY-A")?.is_none()
+}
+
+priv fn check_standard_queue_groups_stay_independent() needs { SmqStorage } fails { StorageError } {
+    let queue = parity_queue("p-tenants")
+    SmqStorage.create_queue(queue)?
+    for id in ["t1", "t2", "t3"] {
+        let msg = parity_message(id, "p-tenants", CONTRACT_EPOCH_MS)
+        msg.message_group_id = .Some("tenant")
+        SmqStorage.send_message(msg, 0)?
+    }
+    assert message_ids(receive_from(queue, 1u32, 60000, CONTRACT_EPOCH_MS)?) == "t1"
+    let rest = receive_from(queue, 10u32, 60000, CONTRACT_EPOCH_MS)?
+    assert message_ids(rest) == "t2,t3"
+    assert (rest[0].message_group_id ?? "") == "tenant"
+    SmqStorage.delete_queue("p-tenants")?
+}
+
+priv fn change_visibility_result(receipt_handle: str, visible_at_ms: i64, now_ms: i64) -> str needs { SmqStorage } {
+    try {
+        SmqStorage.change_visibility("p-flight", receipt_handle, visible_at_ms, now_ms)?
+        "changed"
+    } catch {
+        e => error_name(e)
+    }
+}
+
+priv fn check_visibility_changes_need_an_in_flight_message() needs { SmqStorage } fails { StorageError } {
+    let queue = parity_queue("p-flight")
+    SmqStorage.create_queue(queue)?
+    SmqStorage.send_message(parity_message("v1", "p-flight", CONTRACT_EPOCH_MS), 0)?
+    let handle = receive_from(queue, 1u32, 1000, CONTRACT_EPOCH_MS)?[0].receipt_handle.clone()
+    assert change_visibility_result(handle, CONTRACT_EPOCH_MS + 5000, CONTRACT_EPOCH_MS + 999) == "changed"
+    assert receive_from(queue, 1u32, 1000, CONTRACT_EPOCH_MS + 4999)?.is_empty()
+    assert change_visibility_result(handle, CONTRACT_EPOCH_MS + 9000, CONTRACT_EPOCH_MS + 5000) == "MessageNotInFlight"
+    assert change_visibility_result("unknown", CONTRACT_EPOCH_MS + 9000, CONTRACT_EPOCH_MS) == "ReceiptHandleInvalid"
+    SmqStorage.delete_queue("p-flight")?
+}
+
+/// Edge cases where backends are most likely to diverge.
+pub fn run_storage_parity_contract() needs { SmqStorage } fails { StorageError } {
+    check_queue_listing_is_exact_and_sorted()?
+    check_errors_match()?
+    check_message_order()?
+    check_message_content_round_trips()?
+    check_large_queues_are_fully_visible()?
+    check_sweep_moves_exhausted_messages()?
+    check_deduplication_window()?
+    check_retention()?
+    check_source_queue_lookup()?
+    check_access_keys()?
+    check_standard_queue_groups_stay_independent()?
+    check_visibility_changes_need_an_in_flight_message()?
+}

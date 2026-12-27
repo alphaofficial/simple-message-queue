@@ -8,6 +8,7 @@ test "sqlite_passes_shared_storage_contract" {
 
         provide { SqliteStorage(db_path) } {
             smq_core.run_storage_contract()?
+            smq_core.run_storage_parity_contract()?
         }
     }
 }

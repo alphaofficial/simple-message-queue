@@ -1,0 +1,22 @@
+namespace smq_storage_pg;
+
+// Runs when SMQ_CONTRACT_PG_URL names a disposable database; scripts/test-e2e.sh provides one.
+test "postgres_passes_shared_storage_contract" {
+    provide { std.sys.Host } {
+        let .Some(database_url) = std.sys.Env.var_non_empty("SMQ_CONTRACT_PG_URL") else { return }
+        let run_id = std.Uuid.v4()?.text().replace("-", "")
+        let opts = PgConnectOptions {
+            database_url,
+            host: "",
+            port: 0u16,
+            user: "",
+            password: "",
+            database: "",
+            schema: "contract_${run_id}",
+        }
+        provide { PostgresStorage(opts) } {
+            smq_core.run_storage_contract()?
+            smq_core.run_storage_parity_contract()?
+        }
+    }
+}

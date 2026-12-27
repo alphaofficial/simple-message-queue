@@ -28,13 +28,15 @@ pub fn SmqEngine.release(move e: SmqEngine) {
     wait_hub.release()
 }
 
-priv fn map_storage_err(e: smq_core.StorageError) -> smq_core.SqsError {
+pub fn map_storage_err(e: smq_core.StorageError) -> smq_core.SqsError {
     match e {
         .QueueAlreadyExists { .. } => smq_core.sqs_bad_request("QueueAlreadyExists", "Queue already exists")
         .QueueDoesNotExist { .. } => smq_core.sqs_bad_request("QueueDoesNotExist", "Queue does not exist")
         .ReceiptHandleInvalid { .. } => smq_core.sqs_bad_request("ReceiptHandleIsInvalid", "The specified receipt handle is not valid")
+        .MessageNotInFlight { .. } => smq_core.sqs_bad_request("MessageNotInflight", "The specified message is not in flight")
         .MessageNotFound { .. } => smq_core.sqs_bad_request("MessageNotFound", "Message not found")
         .SourceQueueNotFound { dlq_name } => smq_core.sqs_bad_request("QueueDoesNotExist", "No source queue found for DLQ: $dlq_name")
+        .AccessKeyAlreadyExists { .. } => smq_core.sqs_bad_request("InvalidParameterValue", "Access key already exists")
         .Backend { detail } => smq_core.sqs_internal(detail)
     }
 }
@@ -50,7 +52,7 @@ priv fn parse_u32_attr(attrs: Map<str, str>, key: str) -> Option<u32> {
     }
 }
 
-priv fn apply_queue_attributes(mut queue: smq_core.Queue, attrs: Map<str, str>) {
+priv fn apply_queue_attributes(mut queue: smq_core.Queue, attrs: Map<str, str>) fails { smq_core.SqsError } {
     let keys = attrs.keys_view()
     for i in 0u64..keys.len() {
         let k = keys[i]
@@ -85,27 +87,26 @@ priv fn apply_queue_attributes(mut queue: smq_core.Queue, attrs: Map<str, str>) 
     if attrs.get_cloned("FifoThroughputLimit") is .Some(v) && !v.is_empty() {
         queue.fifo_throughput_limit = v
     }
+    if attrs.get_cloned("RedrivePolicy") is .Some(policy_str) && policy_str.is_empty() {
+        queue.redrive_policy = .None
+        queue.dead_letter_queue_name = .None
+        queue.max_receive_count = 0u32
+        for name in ["RedrivePolicy", "DeadLetterQueueName", "MaxReceiveCount"] {
+            queue.attributes.remove(name)
+        }
+    }
     if attrs.get_cloned("RedrivePolicy") is .Some(policy_str) && !policy_str.is_empty() {
         queue.redrive_policy = .Some(policy_str.clone())
-        let c = std.json.Cursor.new(std.bytes.of_str(policy_str))
-        let target_arn = try { c.str_or("deadLetterTargetArn", "")? } catch { std.json.Bad { .. } => "" }
-        let max_rc = try { c.u64_or("maxReceiveCount", 0u64)? } catch { std.json.Bad { .. } => 0u64 }
-        if !target_arn.is_empty() {
-            let parts = target_arn.split(":")
-            if parts.len() >= 6u64 {
-                queue.dead_letter_queue_name = .Some(parts[5].clone())
-            }
-        }
-        if max_rc > 0u64 {
-            queue.max_receive_count = max_rc.to_u32()
-        }
+        let policy = smq_core.parse_redrive_policy(policy_str)?
+        queue.dead_letter_queue_name = .Some(policy.dead_letter_queue_name)
+        queue.max_receive_count = policy.max_receive_count
     }
 
     if queue.redrive_policy.is_none() {
         if queue.dead_letter_queue_name is .Some(dlq) && !dlq.is_empty() && queue.max_receive_count > 0u32 {
             let buf = std.bytes.Bytes.with_capacity(128u64)
             buf.push_str("{\"deadLetterTargetArn\":")
-            std.json.push_str(mut buf, "arn:aws:sqs:us-east-1:123456789012:$dlq")
+            std.json.push_str(mut buf, smq_core.queue_arn(dlq))
             buf.push_str(",\"maxReceiveCount\":")
             buf.push_u64(queue.max_receive_count.to_u64())
             buf.push_byte('}')
@@ -114,6 +115,43 @@ priv fn apply_queue_attributes(mut queue: smq_core.Queue, attrs: Map<str, str>) 
             queue.attributes.insert("RedrivePolicy", policy_json)
         }
     }
+}
+
+priv fn validate_dead_letter_queue_type(queue: smq_core.Queue) -> () fails { smq_core.SqsError } {
+    let dlq_name = queue.dead_letter_queue_name ?? ""
+    if !dlq_name.is_empty() && smq_core.is_fifo_queue(dlq_name) != queue.fifo_queue {
+        fail smq_core.sqs_bad_request("InvalidParameterValue", "The dead-letter queue of a FIFO queue must be FIFO, and of a standard queue must be standard")
+    }
+}
+
+/// Whether creating the queue again with these attributes would leave it unchanged.
+priv fn matches_existing_queue(existing: smq_core.Queue, attributes: Map<str, str>) -> bool fails { smq_core.SqsError } {
+    let requested = existing.clone()
+    apply_queue_attributes(mut requested, attributes)?
+    for name in ["Policy", "RedriveAllowPolicy", "KmsMasterKeyId", "KmsDataKeyReusePeriodSeconds", "SqsManagedSseEnabled"] {
+        if (requested.attributes.get_cloned(name) ?? "") != (existing.attributes.get_cloned(name) ?? "") {
+            return false
+        }
+    }
+    requested.visibility_timeout_seconds == existing.visibility_timeout_seconds
+        && requested.message_retention_period == existing.message_retention_period
+        && requested.delay_seconds == existing.delay_seconds
+        && requested.receive_message_wait_time_seconds == existing.receive_message_wait_time_seconds
+        && smq_core.max_message_size_bytes(requested) == smq_core.max_message_size_bytes(existing)
+        && requested.max_receive_count == existing.max_receive_count
+        && (requested.dead_letter_queue_name ?? "") == (existing.dead_letter_queue_name ?? "")
+        && requested.content_based_deduplication == existing.content_based_deduplication
+        && requested.deduplication_scope == existing.deduplication_scope
+        && requested.fifo_throughput_limit == existing.fifo_throughput_limit
+}
+
+priv fn require_queue(queue_url: str) -> smq_core.Queue needs { smq_core.SmqStorage } fails { smq_core.SqsError } {
+    let name = smq_core.extract_queue_name_from_url(queue_url)
+    let found = try { smq_core.SmqStorage.get_queue(name)? } catch { e => fail map_storage_err(e) }
+    let .Some(queue) = found else {
+        fail smq_core.sqs_bad_request("QueueDoesNotExist", "The specified queue does not exist")
+    }
+    queue
 }
 
 priv fn build_queue_attributes_map(
@@ -136,7 +174,7 @@ priv fn build_queue_attributes_map(
         out.insert("VisibilityTimeout", "${queue.visibility_timeout_seconds}")
     }
     if include_all || req_set.contains("MaximumMessageSize") {
-        out.insert("MaximumMessageSize", "${smq_core.MAX_MESSAGE_SIZE_BYTES}")
+        out.insert("MaximumMessageSize", "${smq_core.max_message_size_bytes(queue)}")
     }
     if include_all || req_set.contains("MessageRetentionPeriod") {
         out.insert("MessageRetentionPeriod", "${queue.message_retention_period}")
@@ -163,7 +201,7 @@ priv fn build_queue_attributes_map(
         out.insert("LastModifiedTimestamp", "${queue.last_modified_at_ms / 1000}")
     }
     if include_all || req_set.contains("QueueArn") {
-        out.insert("QueueArn", "arn:aws:sqs:us-east-1:123456789012:${queue.name}")
+        out.insert("QueueArn", smq_core.queue_arn(queue.name))
     }
     if include_all || req_set.contains("RedrivePolicy") {
         if queue.redrive_policy is .Some(rp) && !rp.is_empty() {
@@ -222,6 +260,11 @@ priv fn build_received_out(
         if msg.sequence_number is .Some(seq) && (include_all || want.contains("SequenceNumber")) {
             sys_attrs.insert("SequenceNumber", seq.clone())
         }
+        if include_all || want.contains(smq_core.DEAD_LETTER_SOURCE_ARN_ATTRIBUTE) {
+            if msg.attributes.get_cloned(smq_core.DEAD_LETTER_SOURCE_ARN_ATTRIBUTE) is .Some(source_arn) {
+                sys_attrs.insert(smq_core.DEAD_LETTER_SOURCE_ARN_ATTRIBUTE.clone(), source_arn)
+            }
+        }
     }
 
     let filtered_msg_attrs: Map<str, smq_core.MessageAttribute> = Map.new()
@@ -266,17 +309,25 @@ pub fn execute(
     let now = now_ms()
 
     match cmd {
-        .CreateQueue { name, attributes } => {
+        .CreateQueue { name, attributes, tags } => {
             if name.is_empty() {
                 fail smq_core.sqs_bad_request("MissingParameter", "QueueName is required")
             }
+            smq_core.validate_queue_name(name)?
+            smq_core.validate_queue_attributes(attributes)?
             let queue_url = "${engine.base_url}/${name}"
             let q = smq_core.default_queue(name, queue_url, now)
-            apply_queue_attributes(mut q, attributes)
+            apply_queue_attributes(mut q, attributes)?
             smq_core.setup_fifo_queue(mut q)?
+            validate_dead_letter_queue_type(q)?
+            smq_core.validate_queue_tags(tags)?
+            q.tags = tags.clone()
 
             let existing = try { smq_core.SmqStorage.get_queue(q.name)? } catch { e => fail map_storage_err(e) }
             if existing is .Some(ex) {
+                if !matches_existing_queue(ex, attributes)? {
+                    fail smq_core.sqs_bad_request("QueueNameExists", "A queue already exists with the same name and different attribute values")
+                }
                 return .CreateQueue { queue_url: ex.url }
             }
 
@@ -332,17 +383,14 @@ pub fn execute(
                 fail smq_core.sqs_bad_request("QueueDoesNotExist", "Queue does not exist")
             }
 
-            let max_msg_bytes: u64 = if queue.attributes.get_cloned("MaximumMessageSize") is .Some(ms) {
-                let parsed = try { std.text.parse_u64(ms)? } catch { _ => 1048576u64 }
-                if parsed >= 1024u64 && parsed <= 1048576u64 { parsed } else { 1048576u64 }
-            } else {
-                1048576u64
-            }
-            if std.bytes.of_str(inp.body).len() > max_msg_bytes {
-                fail smq_core.sqs_bad_request("InvalidParameterValue", "Message body exceeds MaximumMessageSize (${max_msg_bytes} bytes)")
+            let max_msg_bytes = smq_core.max_message_size_bytes(queue)
+            if smq_core.message_size_bytes(inp.body, inp.message_attributes) > max_msg_bytes {
+                fail smq_core.sqs_bad_request("InvalidParameterValue", "Message exceeds MaximumMessageSize (${max_msg_bytes} bytes)")
             }
 
-            let delay_s = inp.delay_seconds ?? queue.delay_seconds
+            smq_core.validate_message_text(inp.body, inp.message_attributes)?
+            smq_core.validate_message_attributes(inp.message_attributes)?
+            let delay_s = smq_core.resolve_delay_seconds(inp.delay_seconds, queue)?
             let available_at = now + (delay_s.to_i64() * 1000)
             let msg_id = new_uuid_str()
             let rh = new_uuid_str()
@@ -370,7 +418,7 @@ pub fn execute(
                 deduplication_hash: .None,
             }
 
-            smq_core.validate_fifo_message(msg, queue)?
+            smq_core.validate_message_ids(msg, queue)?
             engine.seq_gen.with { g =>
                 smq_core.prepare_fifo_message(mut msg, queue, g, now)
             }
@@ -406,12 +454,11 @@ pub fn execute(
             if queue_url.is_empty() {
                 fail smq_core.sqs_bad_request("MissingParameter", "QueueUrl is required")
             }
-            if entries.is_empty() {
-                fail smq_core.sqs_bad_request("EmptyBatchRequest", "No entries in batch request")
+            let entry_ids: Vec<str> = []
+            for i in 0u64..entries.len() {
+                entry_ids.push(entries[i].id.clone())
             }
-            if entries.len() > smq_core.MAX_BATCH_SIZE {
-                fail smq_core.sqs_bad_request("TooManyEntriesInBatchRequest", "Maximum of 10 entries allowed")
-            }
+            smq_core.validate_batch_entry_ids(entry_ids)?
             let qname = smq_core.extract_queue_name_from_url(queue_url)
             let q_opt = try { smq_core.SmqStorage.get_queue(qname)? } catch { e => fail map_storage_err(e) }
             let .Some(queue) = q_opt else {
@@ -421,40 +468,50 @@ pub fn execute(
             let to_send: Vec<smq_core.Message> = []
             let valid_ids: Vec<str> = []
             let failed: Vec<smq_protocol.BatchErrorEntry> = []
-            let max_msg_bytes: u64 = if queue.attributes.get_cloned("MaximumMessageSize") is .Some(ms) {
-                let parsed = try { std.text.parse_u64(ms)? } catch { _ => 1048576u64 }
-                if parsed >= 1024u64 && parsed <= 1048576u64 { parsed } else { 1048576u64 }
-            } else {
-                1048576u64
-            }
+            let max_msg_bytes = smq_core.max_message_size_bytes(queue)
             let total_batch_bytes = 0u64
+            for i in 0u64..entries.len() {
+                total_batch_bytes += smq_core.message_size_bytes(entries[i].body, entries[i].message_attributes)
+            }
+            if total_batch_bytes > smq_core.MAX_MESSAGE_SIZE_BYTES {
+                fail smq_core.sqs_bad_request("BatchRequestTooLong", "Batch request exceeds maximum total size of ${smq_core.MAX_MESSAGE_SIZE_BYTES} bytes")
+            }
 
             for i in 0u64..entries.len() {
                 let entry = entries[i]
-                if entry.id.is_empty() || entry.body.is_empty() {
+                if entry.body.is_empty() {
                     failed.push(smq_protocol.BatchErrorEntry {
                         id: entry.id.clone(),
                         sender_fault: true,
                         code: "MissingParameter",
-                        message: "Id and MessageBody are required",
+                        message: "MessageBody is required",
                     })
                     continue
                 }
-                let blen = std.bytes.of_str(entry.body).len()
-                total_batch_bytes += blen
-                if blen > max_msg_bytes {
+                if smq_core.message_size_bytes(entry.body, entry.message_attributes) > max_msg_bytes {
                     failed.push(smq_protocol.BatchErrorEntry {
                         id: entry.id.clone(),
                         sender_fault: true,
                         code: "InvalidParameterValue",
-                        message: "Message body exceeds MaximumMessageSize (${max_msg_bytes} bytes)",
+                        message: "Message exceeds MaximumMessageSize (${max_msg_bytes} bytes)",
                     })
                     continue
                 }
-                if total_batch_bytes > 1048576u64 {
-                    fail smq_core.sqs_bad_request("BatchRequestTooLong", "Batch request exceeds maximum total size of 1048576 bytes")
+                let delay_s = try {
+                    smq_core.validate_message_text(entry.body, entry.message_attributes)?
+                    smq_core.validate_message_attributes(entry.message_attributes)?
+                    smq_core.resolve_delay_seconds(entry.delay_seconds, queue)?
+                } catch {
+                    se => {
+                        failed.push(smq_protocol.BatchErrorEntry {
+                            id: entry.id.clone(),
+                            sender_fault: true,
+                            code: se.code,
+                            message: se.message,
+                        })
+                        continue
+                    }
                 }
-                let delay_s = entry.delay_seconds ?? queue.delay_seconds
                 let available_at = now + (delay_s.to_i64() * 1000)
                 let msg = smq_core.Message {
                     id: new_uuid_str(),
@@ -477,7 +534,7 @@ pub fn execute(
                     deduplication_hash: .None,
                 }
                 let v_err: Option<smq_core.SqsError> = try {
-                    smq_core.validate_fifo_message(msg, queue)?
+                    smq_core.validate_message_ids(msg, queue)?
                     .None
                 } catch {
                     se => .Some(se)
@@ -542,31 +599,20 @@ pub fn execute(
                 fail smq_core.sqs_bad_request("QueueDoesNotExist", "Queue does not exist")
             }
 
-            let max_msgs = if inp.max_number_of_messages == 0u32 {
-                1u32
-            } else if inp.max_number_of_messages > 10u32 {
-                10u32
-            } else {
-                inp.max_number_of_messages
-            }
-
-            let vis_s = inp.visibility_timeout ?? queue.visibility_timeout_seconds
-            let vis_clamped = if vis_s > smq_core.MAX_VISIBILITY_TIMEOUT_SECONDS {
-                smq_core.MAX_VISIBILITY_TIMEOUT_SECONDS
-            } else {
-                vis_s
-            }
-            let wait_s = inp.wait_time_seconds ?? queue.receive_message_wait_time_seconds
-            let wait_clamped = if wait_s > 20u32 { 20u32 } else { wait_s }
-            let deadline_ms = now + (wait_clamped.to_i64() * 1000)
+            smq_core.validate_range("MaxNumberOfMessages", inp.max_number_of_messages, 1u32, smq_core.MAX_RECEIVE_BATCH_SIZE)?
+            let visibility_seconds = inp.visibility_timeout ?? queue.visibility_timeout_seconds
+            smq_core.validate_range("VisibilityTimeout", visibility_seconds, 0u32, smq_core.MAX_VISIBILITY_TIMEOUT_SECONDS)?
+            let wait_seconds = inp.wait_time_seconds ?? queue.receive_message_wait_time_seconds
+            smq_core.validate_range("WaitTimeSeconds", wait_seconds, 0u32, smq_core.MAX_WAIT_TIME_SECONDS)?
+            let deadline_ms = now + (wait_seconds.to_i64() * 1000)
 
             let received: Vec<smq_core.Message> = loop () {
                 let gen_before = engine.wait_hub.generation(qname)
                 let cur_now = now_ms()
                 let rq = smq_core.ReceiveQuery {
                     queue_name: qname.clone(),
-                    max_messages: max_msgs,
-                    visibility_timeout_ms: vis_clamped.to_i64() * 1000,
+                    max_messages: inp.max_number_of_messages,
+                    visibility_timeout_ms: visibility_seconds.to_i64() * 1000,
                     now_ms: cur_now,
                     is_fifo: queue.fifo_queue,
                     max_receive_count: queue.max_receive_count,
@@ -595,24 +641,17 @@ pub fn execute(
             if receipt_handle.is_empty() {
                 fail smq_core.sqs_bad_request("MissingParameter", "ReceiptHandle is required")
             }
-            let qname = smq_core.extract_queue_name_from_url(queue_url)
-            if qname.is_empty() {
-                fail smq_core.sqs_bad_request("QueueDoesNotExist", "Invalid queue URL")
-            }
+            let qname = require_queue(queue_url)?.name
             try { smq_core.SmqStorage.delete_message(qname, receipt_handle)? } catch { e => fail map_storage_err(e) }
             .DeleteMessage
         }
         .DeleteMessageBatch { queue_url, entries } => {
-            if entries.is_empty() {
-                fail smq_core.sqs_bad_request("EmptyBatchRequest", "No valid batch entries found")
+            let entry_ids: Vec<str> = []
+            for i in 0u64..entries.len() {
+                entry_ids.push(entries[i].id.clone())
             }
-            if entries.len() > smq_core.MAX_BATCH_SIZE {
-                fail smq_core.sqs_bad_request("TooManyEntriesInBatchRequest", "Maximum of 10 entries allowed")
-            }
-            let qname = smq_core.extract_queue_name_from_url(queue_url)
-            if qname.is_empty() {
-                fail smq_core.sqs_bad_request("QueueDoesNotExist", "Invalid queue URL")
-            }
+            smq_core.validate_batch_entry_ids(entry_ids)?
+            let qname = require_queue(queue_url)?.name
 
             let handles: Vec<str> = []
             let valid_entries: Vec<smq_protocol.DeleteBatchEntryInput> = []
@@ -620,12 +659,12 @@ pub fn execute(
 
             for i in 0u64..entries.len() {
                 let e = entries[i]
-                if e.id.is_empty() || e.receipt_handle.is_empty() {
+                if e.receipt_handle.is_empty() {
                     failed.push(smq_protocol.BatchErrorEntry {
                         id: e.id.clone(),
                         sender_fault: true,
                         code: "MissingParameter",
-                        message: "Id and ReceiptHandle are required",
+                        message: "ReceiptHandle is required",
                     })
                 } else {
                     handles.push(e.receipt_handle.clone())
@@ -661,90 +700,32 @@ pub fn execute(
             .DeleteMessageBatch { successful, failed }
         }
         .ChangeMessageVisibility { queue_url, receipt_handle, visibility_timeout } => {
-            if visibility_timeout > smq_core.MAX_VISIBILITY_TIMEOUT_SECONDS {
-                fail smq_core.sqs_bad_request("InvalidParameterValue", "VisibilityTimeout must be 0..=43200")
-            }
-            let qname = smq_core.extract_queue_name_from_url(queue_url)
-            let new_vis = now + (visibility_timeout.to_i64() * 1000)
-            try {
-                smq_core.SmqStorage.change_visibility(qname.clone(), receipt_handle, new_vis)?
-            } catch {
-                e => fail map_storage_err(e)
-            }
-            if visibility_timeout == 0u32 {
-                engine.wait_hub.notify(qname)
-            }
+            let qname = require_queue(queue_url)?.name
+            change_message_visibility(engine, qname, receipt_handle, visibility_timeout, now)?
             .ChangeMessageVisibility
         }
         .ChangeMessageVisibilityBatch { queue_url, entries } => {
-            if entries.is_empty() {
-                fail smq_core.sqs_bad_request("EmptyBatchRequest", "No valid batch entries found")
-            }
-            if entries.len() > smq_core.MAX_BATCH_SIZE {
-                fail smq_core.sqs_bad_request("TooManyEntriesInBatchRequest", "Maximum of 10 entries allowed")
-            }
-            let qname = smq_core.extract_queue_name_from_url(queue_url)
-            let updates: Vec<smq_core.VisibilityUpdate> = []
-            let valid_entries: Vec<smq_protocol.VisibilityBatchEntryInput> = []
-            let failed: Vec<smq_protocol.BatchErrorEntry> = []
-            let any_immediate = false
-
+            let entry_ids: Vec<str> = []
             for i in 0u64..entries.len() {
-                let e = entries[i]
-                if e.id.is_empty() || e.receipt_handle.is_empty() {
-                    failed.push(smq_protocol.BatchErrorEntry {
-                        id: e.id.clone(),
-                        sender_fault: true,
-                        code: "MissingParameter",
-                        message: "Id and ReceiptHandle are required",
-                    })
-                    continue
-                }
-                if e.visibility_timeout > smq_core.MAX_VISIBILITY_TIMEOUT_SECONDS {
-                    failed.push(smq_protocol.BatchErrorEntry {
-                        id: e.id.clone(),
-                        sender_fault: true,
-                        code: "InvalidParameterValue",
-                        message: "VisibilityTimeout out of range",
-                    })
-                    continue
-                }
-                if e.visibility_timeout == 0u32 {
-                    any_immediate = true
-                }
-                updates.push(smq_core.VisibilityUpdate {
-                    receipt_handle: e.receipt_handle.clone(),
-                    new_visible_at_ms: now + (e.visibility_timeout.to_i64() * 1000),
-                })
-                valid_entries.push(e.clone())
+                entry_ids.push(entries[i].id.clone())
             }
-
-            let updated_handles = try {
-                smq_core.SmqStorage.change_visibility_batch(qname.clone(), updates)?
-            } catch {
-                e => fail map_storage_err(e)
-            }
-            let updated_set: Set<str> = Set.new()
-            for i in 0u64..updated_handles.len() {
-                updated_set.insert(updated_handles[i].clone())
-            }
-
+            smq_core.validate_batch_entry_ids(entry_ids)?
+            let qname = require_queue(queue_url)?.name
             let successful: Vec<str> = []
-            for i in 0u64..valid_entries.len() {
-                let e = valid_entries[i]
-                if updated_set.contains(e.receipt_handle) {
-                    successful.push(e.id.clone())
-                } else {
-                    failed.push(smq_protocol.BatchErrorEntry {
-                        id: e.id.clone(),
-                        sender_fault: true,
-                        code: "ReceiptHandleIsInvalid",
-                        message: "The specified receipt handle is not valid",
+            let failed: Vec<smq_protocol.BatchErrorEntry> = []
+            for i in 0u64..entries.len() {
+                let entry = entries[i]
+                try {
+                    change_message_visibility(engine, qname, entry.receipt_handle, entry.visibility_timeout, now)?
+                    successful.push(entry.id.clone())
+                } catch {
+                    e => failed.push(smq_protocol.BatchErrorEntry {
+                        id: entry.id.clone(),
+                        sender_fault: e.status < 500u16,
+                        code: e.code,
+                        message: e.message,
                     })
                 }
-            }
-            if any_immediate {
-                engine.wait_hub.notify(qname)
             }
             .ChangeMessageVisibilityBatch { successful, failed }
         }
@@ -767,13 +748,19 @@ pub fn execute(
             let .Some(queue) = q_opt else {
                 fail smq_core.sqs_bad_request("QueueDoesNotExist", "Queue does not exist")
             }
-            apply_queue_attributes(mut queue, attributes)
+            smq_core.validate_queue_attributes(attributes)?
+            let fifo_attribute = attributes.get_cloned("FifoQueue") ?? ""
+            if !fifo_attribute.is_empty() && (fifo_attribute == "true") != queue.fifo_queue {
+                fail smq_core.sqs_bad_request("InvalidAttributeValue", "FifoQueue can't be changed after the queue is created")
+            }
+            apply_queue_attributes(mut queue, attributes)?
+            validate_dead_letter_queue_type(queue)?
             queue.last_modified_at_ms = now
             try { smq_core.SmqStorage.update_queue_attributes(queue)? } catch { e => fail map_storage_err(e) }
             .SetQueueAttributes
         }
         .PurgeQueue { queue_url } => {
-            let qname = smq_core.extract_queue_name_from_url(queue_url)
+            let qname = require_queue(queue_url)?.name
             try { smq_core.SmqStorage.purge_queue(qname)? } catch { e => fail map_storage_err(e) }
             .PurgeQueue
         }
@@ -816,30 +803,77 @@ pub fn execute(
             if source_arn.is_empty() {
                 fail smq_core.sqs_bad_request("MissingParameter", "SourceArn is required")
             }
-            let sparts = source_arn.split(":")
-            let dlq_name = if sparts.is_empty() { "" } else { sparts[sparts.len() - 1].clone() }
-            if dlq_name.is_empty() {
-                fail smq_core.sqs_bad_request("InvalidParameterValue", "Invalid SourceArn")
+            let dlq_name = smq_core.queue_name_from_arn(source_arn)
+            let dlq_opt = try { smq_core.SmqStorage.get_queue(dlq_name)? } catch { e => fail map_storage_err(e) }
+            let .Some(dlq) = dlq_opt else {
+                fail smq_core.sqs_bad_request("ResourceNotFoundException", "The source queue ${source_arn} does not exist")
             }
-            let dst_name = if destination_arn is .Some(da) && !da.is_empty() {
-                let dparts = da.split(":")
-                if dparts.is_empty() { "" } else { dparts[dparts.len() - 1].clone() }
+            let msgs = try { smq_core.SmqStorage.list_messages_for_dashboard(dlq_name, 500u32)? } catch { e => fail map_storage_err(e) }
+
+            if destination_arn is .Some(custom_arn) && !custom_arn.is_empty() {
+                let destination_name = smq_core.queue_name_from_arn(custom_arn)
+                let destination_opt = try { smq_core.SmqStorage.get_queue(destination_name)? } catch { e => fail map_storage_err(e) }
+                let .Some(destination) = destination_opt else {
+                    fail smq_core.sqs_bad_request("ResourceNotFoundException", "The destination queue ${custom_arn} does not exist")
+                }
+                if destination.name == dlq.name {
+                    fail smq_core.sqs_bad_request("InvalidParameterValue", "Source and destination queues must be different")
+                }
+                if destination.fifo_queue != dlq.fifo_queue {
+                    fail smq_core.sqs_bad_request("InvalidParameterValue", "Source and destination queues must be of the same type")
+                }
+                let ids: Vec<str> = []
+                for i in 0u64..msgs.len() {
+                    ids.push(msgs[i].id.clone())
+                }
+                let _ = redrive_to_queue(engine, dlq_name, ids, destination_name, now)?
             } else {
-                try { smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name.clone())? } catch { e => fail map_storage_err(e) }
-            }
-            if dst_name.is_empty() {
-                fail smq_core.sqs_bad_request("InvalidParameterValue", "Could not resolve destination queue")
-            }
-            let msgs = try { smq_core.SmqStorage.list_messages_for_dashboard(dlq_name.clone(), 500u32)? } catch { e => fail map_storage_err(e) }
-            let ids: Vec<str> = []
-            for i in 0u64..msgs.len() {
-                ids.push(msgs[i].id.clone())
-            }
-            if !ids.is_empty() {
-                let _ = try { smq_core.SmqStorage.redrive_messages(dlq_name.clone(), ids, dst_name.clone(), now)? } catch { e => fail map_storage_err(e) }
-                engine.wait_hub.notify(dst_name)
+                let _ = redrive_to_sources(engine, dlq_name, msgs, now)?
             }
             .StartMessageMoveTask { task_handle: new_uuid_str() }
         }
+        .TagQueue { queue_url, tags } => {
+            let queue = require_queue(queue_url)?
+            smq_core.validate_queue_tags(tags)?
+            let keys = tags.keys_view()
+            for i in 0u64..keys.len() {
+                queue.tags.insert(keys[i].clone(), tags.get_cloned(keys[i]) ?? "")
+            }
+            try { smq_core.SmqStorage.update_queue_attributes(queue)? } catch { e => fail map_storage_err(e) }
+            .TagQueue
+        }
+        .UntagQueue { queue_url, tag_keys } => {
+            let queue = require_queue(queue_url)?
+            for i in 0u64..tag_keys.len() {
+                queue.tags.remove(tag_keys[i])
+            }
+            try { smq_core.SmqStorage.update_queue_attributes(queue)? } catch { e => fail map_storage_err(e) }
+            .UntagQueue
+        }
+        .ListQueueTags { queue_url } => {
+            .ListQueueTags { tags: require_queue(queue_url)?.tags }
+        }
+    }
+}
+
+priv fn change_message_visibility(
+    engine: SmqEngine,
+    queue_name: str,
+    receipt_handle: str,
+    visibility_timeout: u32,
+    now_ms: i64,
+) -> () needs { smq_core.SmqStorage } fails { smq_core.SqsError } {
+    if receipt_handle.is_empty() {
+        fail smq_core.sqs_bad_request("MissingParameter", "ReceiptHandle is required")
+    }
+    smq_core.validate_range("VisibilityTimeout", visibility_timeout, 0u32, smq_core.MAX_VISIBILITY_TIMEOUT_SECONDS)?
+    let visible_at_ms = now_ms + visibility_timeout.to_i64() * 1000
+    try {
+        smq_core.SmqStorage.change_visibility(queue_name, receipt_handle, visible_at_ms, now_ms)?
+    } catch {
+        e => fail map_storage_err(e)
+    }
+    if visibility_timeout == 0u32 {
+        engine.wait_hub.notify(queue_name)
     }
 }

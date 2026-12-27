@@ -1,0 +1,48 @@
+namespace smq_core;
+
+priv fn first_difference(primary: Ordering, fallback: Ordering) -> Ordering {
+    if primary is .Equal { fallback } else { primary }
+}
+
+priv fn compare_sequence(a: Message, b: Message) -> Ordering {
+    (a.sequence_number ?? "").cmp(b.sequence_number ?? "")
+}
+
+/// Oldest first. FIFO queues follow the sequence number across all groups.
+pub fn sort_for_delivery(mut messages: Vec<Message>, is_fifo: bool) {
+    messages.sort_by(|a: Message, b: Message| -> Ordering {
+        let by_age = first_difference(a.created_at_ms.cmp(b.created_at_ms), a.id.cmp(b.id))
+        if is_fifo { first_difference(compare_sequence(a, b), by_age) } else { by_age }
+    })
+}
+
+pub fn sort_newest_first(mut messages: Vec<Message>) {
+    messages.sort_by(|a: Message, b: Message| -> Ordering {
+        first_difference(
+            b.created_at_ms.cmp(a.created_at_ms),
+            first_difference(compare_sequence(b, a), b.id.cmp(a.id)),
+        )
+    })
+}
+
+pub fn sort_queues_by_name(mut queues: Vec<Queue>) {
+    queues.sort_by(|a: Queue, b: Queue| -> Ordering { a.name.cmp(b.name) })
+}
+
+pub fn sort_access_keys_newest_first(mut keys: Vec<AccessKey>) {
+    keys.sort_by(|a: AccessKey, b: AccessKey| -> Ordering {
+        first_difference(b.created_at_ms.cmp(a.created_at_ms), a.access_key_id.cmp(b.access_key_id))
+    })
+}
+
+/// Text whose byte order is delivery order: sequence number for FIFO, enqueue time for standard,
+/// then id. Backends with one ordered index can walk it instead of sorting.
+pub fn delivery_key(msg: Message) -> str {
+    let enqueued = format_u64_padded20(if msg.created_at_ms > 0 { msg.created_at_ms.to_u64() } else { 0u64 })
+    let sequence = msg.sequence_number ?? ""
+    if sequence.is_empty() {
+        "${enqueued}#${msg.id}"
+    } else {
+        "${sequence}#${enqueued}#${msg.id}"
+    }
+}

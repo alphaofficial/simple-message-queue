@@ -1,0 +1,43 @@
+namespace smq_core;
+
+/// System attribute SQS exposes on dead-lettered messages; names the queue the message came from.
+pub const DEAD_LETTER_SOURCE_ARN_ATTRIBUTE: str = "DeadLetterQueueSourceArn"
+
+pub fn queue_arn(queue_name: str) -> str {
+    "arn:aws:sqs:us-east-1:123456789012:${queue_name}"
+}
+
+pub fn queue_name_from_arn(arn: str) -> str {
+    let parts = arn.split(":")
+    if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+}
+
+/// Readdresses a message to its dead-letter queue, keeping its MessageId.
+/// Standard messages keep their enqueue time, so retention counts from the original send.
+/// FIFO messages get a fresh enqueue time and use their MessageId as deduplication id.
+pub fn move_to_dead_letter_queue(mut msg: Message, dlq_name: str, receipt_handle: str, now_ms: i64) {
+    msg.attributes.insert(DEAD_LETTER_SOURCE_ARN_ATTRIBUTE.clone(), queue_arn(msg.queue_name))
+    if is_fifo_queue(dlq_name) {
+        msg.created_at_ms = now_ms
+        msg.message_deduplication_id = .Some(msg.id.clone())
+    }
+    reset_delivery_state(mut msg, dlq_name, receipt_handle, now_ms)
+}
+
+/// Readdresses a dead-lettered message to its redrive destination as a new message.
+pub fn move_to_redrive_destination(mut msg: Message, destination: str, message_id: str, receipt_handle: str, now_ms: i64) {
+    msg.attributes.remove(DEAD_LETTER_SOURCE_ARN_ATTRIBUTE)
+    msg.id = message_id.clone()
+    msg.created_at_ms = now_ms
+    reset_delivery_state(mut msg, destination, receipt_handle, now_ms)
+}
+
+priv fn reset_delivery_state(mut msg: Message, queue_name: str, receipt_handle: str, now_ms: i64) {
+    msg.queue_name = queue_name.clone()
+    msg.receipt_handle = receipt_handle.clone()
+    msg.receive_count = 0u32
+    msg.max_receive_count = 0u32
+    msg.available_at_ms = now_ms
+    msg.visible_at_ms = now_ms
+    msg.deduplication_hash = .None
+}

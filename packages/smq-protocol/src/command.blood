@@ -45,7 +45,7 @@ pub struct VisibilityBatchEntryInput {
 }
 
 pub enum SqsCommand {
-    CreateQueue { name: str, attributes: Map<str, str> }
+    CreateQueue { name: str, attributes: Map<str, str>, tags: Map<str, str> }
     DeleteQueue { queue_url: str }
     ListQueues { prefix: str, max_results: Option<u32>, next_token: Option<str> }
     GetQueueUrl { name: str }
@@ -61,6 +61,9 @@ pub enum SqsCommand {
     PurgeQueue { queue_url: str }
     ListDeadLetterSourceQueues { queue_url: str, max_results: Option<u32>, next_token: Option<str> }
     StartMessageMoveTask { source_arn: str, destination_arn: Option<str> }
+    TagQueue { queue_url: str, tags: Map<str, str> }
+    UntagQueue { queue_url: str, tag_keys: Vec<str> }
+    ListQueueTags { queue_url: str }
 }
 
 pub struct SendMessageOutput {
@@ -119,4 +122,7 @@ pub enum SqsResult {
     PurgeQueue
     ListDeadLetterSourceQueues { queue_urls: Vec<str>, next_token: Option<str> }
     StartMessageMoveTask { task_handle: str }
+    TagQueue
+    UntagQueue
+    ListQueueTags { tags: Map<str, str> }
 }

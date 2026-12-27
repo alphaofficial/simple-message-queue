@@ -47,6 +47,12 @@ wait_for_health() {
   return 1
 }
 
+# Memory and SQLite run the same contract in the plain `blood test` suite.
+run_storage_contract() {
+  local env_name="$1" service_url="$2" test_name="$3"
+  (cd "$ROOT_DIR" && env "$env_name=$service_url" BLOOD_NO_VERDICT_CACHE=1 blood test "$test_name")
+}
+
 run_backend() {
   local backend="$1"
   local port="$2"
@@ -91,6 +97,7 @@ run_backend() {
         done
         pg_url="postgres://smq:smq@127.0.0.1:15432/smq_test?sslmode=disable"
       fi
+      run_storage_contract SMQ_CONTRACT_PG_URL "$pg_url" smq_storage_pg.postgres_passes_shared_storage_contract
       PORT="$port" BASE_URL="$url" STORAGE_ADAPTER="postgres" DATABASE_URL="$pg_url" \
         ADMIN_USERNAME="test-access-key" ADMIN_PASSWORD="test-secret-key" SMQ_AUTH_MODE="auto" \
         "$BIN" >/tmp/smq-e2e-postgres.log 2>&1 &
@@ -129,6 +136,7 @@ if [[ "$TARGETS" == "all" ]]; then
   for i in "${!BACKENDS[@]}"; do
     b="${BACKENDS[$i]}"
     (
+      trap cleanup EXIT
       run_backend "$b" "$((PORT_BASE + i))"
     ) >"$LOG_DIR/${b}.out" 2>&1 &
     PIDS+=($!)

@@ -236,34 +236,9 @@ pub fn md5_of_message_attributes(attrs: Map<str, MessageAttribute>) -> str {
     std.enc.hex_str(digest)
 }
 
-pub fn content_based_dedup_id(body: str, attrs: Map<str, MessageAttribute>) -> str {
-    let h = std.crypto.Sha256.new()
-    h.update(std.bytes.of_str(body))
-
-    if attrs.len() > 0u64 {
-        let names: Vec<str> = []
-        let keys = attrs.keys_view()
-        for i in 0u64..keys.len() {
-            names.push(keys[i].clone())
-        }
-        names.sort()
-
-        for i in 0u64..names.len() {
-            let name = names[i]
-            let .Some(attr) = attrs.get_view(name) else { continue }
-            h.update(std.bytes.of_str(name))
-            h.update(std.bytes.of_str(attr.data_type))
-            if attr.string_value is .Some(sv) {
-                h.update(std.bytes.of_str(sv))
-            }
-            if attr.binary_value is .Some(bv) {
-                h.update(bv.view_of())
-            }
-        }
-    }
-
-    let digest = h.finish()
-    std.enc.hex_32(digest)
+/// SQS derives the content-based deduplication id from the message body alone.
+pub fn content_based_dedup_id(body: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(body)))
 }
 
 pub fn deduplication_hash(

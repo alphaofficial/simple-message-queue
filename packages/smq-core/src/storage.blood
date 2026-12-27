@@ -5,11 +5,18 @@ pub enum StorageError {
     QueueAlreadyExists { name: str }
     QueueDoesNotExist { name: str }
     ReceiptHandleInvalid { handle: str }
+    MessageNotInFlight { handle: str }
     MessageNotFound { id: str }
     SourceQueueNotFound { dlq_name: str }
+    AccessKeyAlreadyExists { access_key_id: str }
     Backend { detail: str }
 }
 
+/// Every backend behaves identically; run_storage_contract and run_storage_parity_contract enforce it.
+/// Queue listings match the prefix exactly and sort by name. Message listings are newest first.
+/// Receives return oldest first, following sequence numbers in FIFO queues.
+/// Deleting a queue also deletes its messages, its deduplication history and its linked DLQ.
+/// Sweeps return the number of messages moved or expired.
 pub shareable service SmqStorage {
     fn create_queue(queue: Queue) -> () fails { StorageError };
     fn delete_queue(queue_name: str) -> () fails { StorageError };
@@ -23,8 +30,7 @@ pub shareable service SmqStorage {
     fn receive_messages(req: ReceiveQuery) -> Vec<Message> fails { StorageError };
     fn delete_message(queue_name: str, receipt_handle: str) -> () fails { StorageError };
     fn delete_message_batch(queue_name: str, handles: Vec<str>) -> Vec<str> fails { StorageError };
-    fn change_visibility(queue_name: str, receipt_handle: str, new_visible_at_ms: i64) -> () fails { StorageError };
-    fn change_visibility_batch(queue_name: str, entries: Vec<VisibilityUpdate>) -> Vec<str> fails { StorageError };
+    fn change_visibility(queue_name: str, receipt_handle: str, new_visible_at_ms: i64, now_ms: i64) -> () fails { StorageError };
 
     fn sweep_dlq(now_ms: i64, limit: u32) -> u64 fails { StorageError };
     fn sweep_expired(now_ms: i64, limit: u32) -> u64 fails { StorageError };

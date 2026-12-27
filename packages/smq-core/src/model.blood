@@ -45,6 +45,7 @@ pub struct Queue {
     pub content_based_deduplication: bool
     pub deduplication_scope: str
     pub fifo_throughput_limit: str
+    pub tags: Map<str, str>
 }
 
 @derive(Copy, Eq)
@@ -62,11 +63,6 @@ pub struct AccessKey {
     pub active: bool
     pub created_at_ms: i64
     pub last_used_at_ms: Option<i64>
-}
-
-pub struct VisibilityUpdate {
-    pub receipt_handle: str
-    pub new_visible_at_ms: i64
 }
 
 pub struct ReceiveQuery {
@@ -135,6 +131,7 @@ pub fn default_queue(name: str, url: str, now_ms: i64) -> Queue {
         content_based_deduplication: false,
         deduplication_scope: "queue",
         fifo_throughput_limit: "perQueue",
+        tags: Map.new(),
     }
 }
 
@@ -159,4 +156,18 @@ pub fn extract_queue_name_from_url(queue_url: str) -> str {
         return qparts[0].clone()
     }
     last.clone()
+}
+
+/// The queue's MaximumMessageSize, or the service maximum when it is unset or out of range.
+pub fn max_message_size_bytes(queue: Queue) -> u64 {
+    let configured = try {
+        std.num.parse_u64(queue.attributes.get_cloned("MaximumMessageSize") ?? "")?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => MAX_MESSAGE_SIZE_BYTES
+    }
+    if configured >= MIN_MESSAGE_SIZE_LIMIT_BYTES && configured <= MAX_MESSAGE_SIZE_BYTES {
+        configured
+    } else {
+        MAX_MESSAGE_SIZE_BYTES
+    }
 }

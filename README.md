@@ -137,8 +137,9 @@ See [docs/mcp.md](docs/mcp.md) for Cursor and VS Code configs, `CLAUDE.md` rules
 
 ## Supported SQS Operations
 
-- **Queues:** `CreateQueue`, `DeleteQueue`, `ListQueues`, `GetQueueUrl`, `GetQueueAttributes`, `SetQueueAttributes`, `PurgeQueue`
+- **Queues:** `CreateQueue`, `DeleteQueue`, `ListQueues`, `GetQueueUrl`, `GetQueueAttributes`, `SetQueueAttributes`, `PurgeQueue`, `TagQueue`, `UntagQueue`, `ListQueueTags`
 - **Messages:** `SendMessage`, `SendMessageBatch`, `ReceiveMessage`, `DeleteMessage`, `DeleteMessageBatch`, `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch`
+- **Dead-letter queues:** `ListDeadLetterSourceQueues`, `StartMessageMoveTask`
 
 ---
 

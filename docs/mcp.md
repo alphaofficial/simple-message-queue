@@ -92,9 +92,9 @@ Create a FIFO queue called billing-events.fifo with content-based deduplication,
 | `send_message` | Publish a message (delay, FIFO group/dedup supported) | Write |
 | `receive_messages` | Poll and lock up to 10 messages (returns `receipt_handle`) | Write |
 | `delete_message` | Acknowledge and delete a received message | Destructive |
-| `redrive_dlq` | Move dead-letter messages back to their source queue | Write |
+| `redrive_dlq` | Move dead-letter messages back to the queue each one came from | Write |
 | `purge_queue` | Empty all messages from a queue | Destructive |
-| `delete_queue` | Permanently delete a queue and its messages | Destructive |
+| `delete_queue` | Permanently delete a queue, its linked DLQ, and all messages in both | Destructive |
 
 Read-only resources:
 - `smq://queues` — all queues and live message depths
