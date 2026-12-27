@@ -193,7 +193,7 @@ test "engine_dlq_redrive_and_cascade_delete" {
 
         // Deleting main queue cascades to DLQ
         execute(engine, .DeleteQueue { queue_url: main_url })?
-        let listed = execute(engine, .ListQueues { prefix: "" })?
+        let listed = execute(engine, .ListQueues { prefix: "", max_results: .None, next_token: .None })?
         match listed {
             .ListQueues { queue_urls } => assert queue_urls.is_empty()
             _ => assert false

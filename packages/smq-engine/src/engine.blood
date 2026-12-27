@@ -210,7 +210,8 @@ priv fn build_received_out(
             sys_attrs.insert("ApproximateReceiveCount", "${msg.receive_count}")
         }
         if include_all || want.contains("ApproximateFirstReceiveTimestamp") {
-            sys_attrs.insert("ApproximateFirstReceiveTimestamp", "${msg.created_at_ms}")
+            let first_ts = msg.attributes.get_cloned("ApproximateFirstReceiveTimestamp") ?? "${msg.created_at_ms}"
+            sys_attrs.insert("ApproximateFirstReceiveTimestamp", first_ts)
         }
         if msg.message_group_id is .Some(gid) && (include_all || want.contains("MessageGroupId")) {
             sys_attrs.insert("MessageGroupId", gid.clone())
@@ -290,13 +291,26 @@ pub fn execute(
             try { smq_core.SmqStorage.delete_queue(qname)? } catch { e => fail map_storage_err(e) }
             .DeleteQueue
         }
-        .ListQueues { prefix } => {
+        .ListQueues { prefix, max_results, next_token } => {
             let queues = try { smq_core.SmqStorage.list_queues(prefix)? } catch { e => fail map_storage_err(e) }
-            let urls: Vec<str> = []
-            for i in 0u64..queues.len() {
-                urls.push(queues[i].url.clone())
+            let start_idx: u64 = if next_token is .Some(nt) && !nt.is_empty() {
+                try { std.text.parse_u64(nt)? } catch { _ => 0u64 }
+            } else {
+                0u64
             }
-            .ListQueues { queue_urls: urls }
+            let page_size: u64 = if max_results is .Some(m) && m > 0u32 {
+                if m > 1000u32 { 1000u64 } else { m.to_u64() }
+            } else {
+                1000u64
+            }
+            let urls: Vec<str> = []
+            let i = start_idx
+            while i < queues.len() && urls.len() < page_size {
+                urls.push(queues[i].url.clone())
+                i += 1u64
+            }
+            let next_out: Option<str> = if i < queues.len() { .Some("${i}") } else { .None }
+            .ListQueues { queue_urls: urls, next_token: next_out }
         }
         .GetQueueUrl { name } => {
             let q = try { smq_core.SmqStorage.get_queue(name)? } catch { e => fail map_storage_err(e) }
@@ -316,6 +330,16 @@ pub fn execute(
             let q_opt = try { smq_core.SmqStorage.get_queue(qname)? } catch { e => fail map_storage_err(e) }
             let .Some(queue) = q_opt else {
                 fail smq_core.sqs_bad_request("QueueDoesNotExist", "Queue does not exist")
+            }
+
+            let max_msg_bytes: u64 = if queue.attributes.get_cloned("MaximumMessageSize") is .Some(ms) {
+                let parsed = try { std.text.parse_u64(ms)? } catch { _ => 1048576u64 }
+                if parsed >= 1024u64 && parsed <= 1048576u64 { parsed } else { 1048576u64 }
+            } else {
+                1048576u64
+            }
+            if std.bytes.of_str(inp.body).len() > max_msg_bytes {
+                fail smq_core.sqs_bad_request("InvalidParameterValue", "Message body exceeds MaximumMessageSize (${max_msg_bytes} bytes)")
             }
 
             let delay_s = inp.delay_seconds ?? queue.delay_seconds
@@ -397,6 +421,13 @@ pub fn execute(
             let to_send: Vec<smq_core.Message> = []
             let valid_ids: Vec<str> = []
             let failed: Vec<smq_protocol.BatchErrorEntry> = []
+            let max_msg_bytes: u64 = if queue.attributes.get_cloned("MaximumMessageSize") is .Some(ms) {
+                let parsed = try { std.text.parse_u64(ms)? } catch { _ => 1048576u64 }
+                if parsed >= 1024u64 && parsed <= 1048576u64 { parsed } else { 1048576u64 }
+            } else {
+                1048576u64
+            }
+            let total_batch_bytes = 0u64
 
             for i in 0u64..entries.len() {
                 let entry = entries[i]
@@ -408,6 +439,20 @@ pub fn execute(
                         message: "Id and MessageBody are required",
                     })
                     continue
+                }
+                let blen = std.bytes.of_str(entry.body).len()
+                total_batch_bytes += blen
+                if blen > max_msg_bytes {
+                    failed.push(smq_protocol.BatchErrorEntry {
+                        id: entry.id.clone(),
+                        sender_fault: true,
+                        code: "InvalidParameterValue",
+                        message: "Message body exceeds MaximumMessageSize (${max_msg_bytes} bytes)",
+                    })
+                    continue
+                }
+                if total_batch_bytes > 1048576u64 {
+                    fail smq_core.sqs_bad_request("BatchRequestTooLong", "Batch request exceeds maximum total size of 1048576 bytes")
                 }
                 let delay_s = entry.delay_seconds ?? queue.delay_seconds
                 let available_at = now + (delay_s.to_i64() * 1000)
@@ -526,6 +571,7 @@ pub fn execute(
                     is_fifo: queue.fifo_queue,
                     max_receive_count: queue.max_receive_count,
                     dlq_name: queue.dead_letter_queue_name.clone(),
+                    retention_period_ms: queue.message_retention_period.to_i64() * 1000,
                 }
                 let batch = try { smq_core.SmqStorage.receive_messages(rq)? } catch { e => fail map_storage_err(e) }
                 if !batch.is_empty() || cur_now >= deadline_ms {
@@ -730,6 +776,70 @@ pub fn execute(
             let qname = smq_core.extract_queue_name_from_url(queue_url)
             try { smq_core.SmqStorage.purge_queue(qname)? } catch { e => fail map_storage_err(e) }
             .PurgeQueue
+        }
+        .ListDeadLetterSourceQueues { queue_url, max_results, next_token } => {
+            let dlq_name = smq_core.extract_queue_name_from_url(queue_url)
+            if dlq_name.is_empty() {
+                fail smq_core.sqs_bad_request("MissingParameter", "QueueUrl is required")
+            }
+            let q_opt = try { smq_core.SmqStorage.get_queue(dlq_name)? } catch { e => fail map_storage_err(e) }
+            if q_opt is .None {
+                fail smq_core.sqs_bad_request("QueueDoesNotExist", "Queue does not exist")
+            }
+            let all = try { smq_core.SmqStorage.list_queues("")? } catch { e => fail map_storage_err(e) }
+            let matched: Vec<str> = []
+            for i in 0u64..all.len() {
+                if all[i].dead_letter_queue_name is .Some(target) && target == dlq_name {
+                    matched.push(all[i].url.clone())
+                }
+            }
+            let start_idx: u64 = if next_token is .Some(nt) && !nt.is_empty() {
+                try { std.text.parse_u64(nt)? } catch { _ => 0u64 }
+            } else {
+                0u64
+            }
+            let page_size: u64 = if max_results is .Some(m) && m > 0u32 {
+                if m > 1000u32 { 1000u64 } else { m.to_u64() }
+            } else {
+                1000u64
+            }
+            let urls: Vec<str> = []
+            let i = start_idx
+            while i < matched.len() && urls.len() < page_size {
+                urls.push(matched[i].clone())
+                i += 1u64
+            }
+            let next_out: Option<str> = if i < matched.len() { .Some("${i}") } else { .None }
+            .ListDeadLetterSourceQueues { queue_urls: urls, next_token: next_out }
+        }
+        .StartMessageMoveTask { source_arn, destination_arn } => {
+            if source_arn.is_empty() {
+                fail smq_core.sqs_bad_request("MissingParameter", "SourceArn is required")
+            }
+            let sparts = source_arn.split(":")
+            let dlq_name = if sparts.is_empty() { "" } else { sparts[sparts.len() - 1].clone() }
+            if dlq_name.is_empty() {
+                fail smq_core.sqs_bad_request("InvalidParameterValue", "Invalid SourceArn")
+            }
+            let dst_name = if destination_arn is .Some(da) && !da.is_empty() {
+                let dparts = da.split(":")
+                if dparts.is_empty() { "" } else { dparts[dparts.len() - 1].clone() }
+            } else {
+                try { smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name.clone())? } catch { e => fail map_storage_err(e) }
+            }
+            if dst_name.is_empty() {
+                fail smq_core.sqs_bad_request("InvalidParameterValue", "Could not resolve destination queue")
+            }
+            let msgs = try { smq_core.SmqStorage.list_messages_for_dashboard(dlq_name.clone(), 500u32)? } catch { e => fail map_storage_err(e) }
+            let ids: Vec<str> = []
+            for i in 0u64..msgs.len() {
+                ids.push(msgs[i].id.clone())
+            }
+            if !ids.is_empty() {
+                let _ = try { smq_core.SmqStorage.redrive_messages(dlq_name.clone(), ids, dst_name.clone(), now)? } catch { e => fail map_storage_err(e) }
+                engine.wait_hub.notify(dst_name)
+            }
+            .StartMessageMoveTask { task_handle: new_uuid_str() }
         }
     }
 }

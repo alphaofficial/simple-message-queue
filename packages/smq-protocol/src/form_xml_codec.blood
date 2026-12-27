@@ -150,7 +150,9 @@ pub fn decode_form_command(body: [u8]) -> SqsCommand fails { smq_core.SqsError }
     }
     if action == "ListQueues" {
         let prefix = form.get_cloned("QueueNamePrefix") ?? ""
-        return .ListQueues { prefix }
+        let max_results = form_opt_u32(form, "MaxResults")
+        let next_token = form_opt_str(form, "NextToken")
+        return .ListQueues { prefix, max_results, next_token }
     }
     if action == "GetQueueUrl" {
         let name = form.get_cloned("QueueName") ?? ""
@@ -290,6 +292,17 @@ pub fn decode_form_command(body: [u8]) -> SqsCommand fails { smq_core.SqsError }
         let queue_url = form.get_cloned("QueueUrl") ?? ""
         return .PurgeQueue { queue_url }
     }
+    if action == "ListDeadLetterSourceQueues" {
+        let queue_url = form.get_cloned("QueueUrl") ?? ""
+        let max_results = form_opt_u32(form, "MaxResults")
+        let next_token = form_opt_str(form, "NextToken")
+        return .ListDeadLetterSourceQueues { queue_url, max_results, next_token }
+    }
+    if action == "StartMessageMoveTask" {
+        let source_arn = form.get_cloned("SourceArn") ?? ""
+        let destination_arn = form_opt_str(form, "DestinationArn")
+        return .StartMessageMoveTask { source_arn, destination_arn }
+    }
 
     fail smq_core.sqs_bad_request("InvalidAction", "Unknown action: $action")
 }
@@ -364,14 +377,36 @@ pub fn encode_xml_result(result: SqsResult, request_id: str, mut out: std.bytes.
             push_xml_metadata(mut out, request_id)
             out.push_str("</DeleteQueueResponse>")
         }
-        .ListQueues { queue_urls } => {
+        .ListQueues { queue_urls, next_token } => {
             out.push_str("<ListQueuesResponse><ListQueuesResult>")
             for i in 0u64..queue_urls.len() {
                 push_xml_elem(mut out, "QueueUrl", queue_urls[i])
             }
+            if next_token is .Some(nt) && !nt.is_empty() {
+                push_xml_elem(mut out, "NextToken", nt)
+            }
             out.push_str("</ListQueuesResult>")
             push_xml_metadata(mut out, request_id)
             out.push_str("</ListQueuesResponse>")
+        }
+        .ListDeadLetterSourceQueues { queue_urls, next_token } => {
+            out.push_str("<ListDeadLetterSourceQueuesResponse><ListDeadLetterSourceQueuesResult>")
+            for i in 0u64..queue_urls.len() {
+                push_xml_elem(mut out, "QueueUrl", queue_urls[i])
+            }
+            if next_token is .Some(nt) && !nt.is_empty() {
+                push_xml_elem(mut out, "NextToken", nt)
+            }
+            out.push_str("</ListDeadLetterSourceQueuesResult>")
+            push_xml_metadata(mut out, request_id)
+            out.push_str("</ListDeadLetterSourceQueuesResponse>")
+        }
+        .StartMessageMoveTask { task_handle } => {
+            out.push_str("<StartMessageMoveTaskResponse><StartMessageMoveTaskResult>")
+            push_xml_elem(mut out, "TaskHandle", task_handle)
+            out.push_str("</StartMessageMoveTaskResult>")
+            push_xml_metadata(mut out, request_id)
+            out.push_str("</StartMessageMoveTaskResponse>")
         }
         .SendMessage(r) => {
             out.push_str("<SendMessageResponse><SendMessageResult>")

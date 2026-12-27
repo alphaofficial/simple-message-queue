@@ -31,6 +31,7 @@ priv const R_API_KEYS_DEACTIVATE: u32 = 26u32
 priv const R_API_KEYS_DELETE: u32 = 27u32
 priv const R_MCP_POST: u32 = 30u32
 priv const R_MCP_GET: u32 = 31u32
+priv const R_METRICS: u32 = 32u32
 
 priv fn with_cors(move resp: http.Response) -> http.Response {
     resp
@@ -125,6 +126,7 @@ pub layer SmqApp(
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/health", R_HEALTH)?
+        b.add(.Get, "/metrics", R_METRICS)?
         b.add(.Get, "/login", R_LOGIN_GET)?
         b.add(.Post, "/login", R_LOGIN_POST)?
         b.add(.Post, "/logout", R_LOGOUT_POST)?
@@ -180,6 +182,8 @@ pub layer SmqApp(
 
         let resp = if rid == R_HEALTH {
             handle_health()
+        } else if rid == R_METRICS {
+            handle_metrics(started_ms, now_ms)
         } else if rid == R_LOGIN_GET {
             handle_login_get(cfg, tmpl)
         } else if rid == R_LOGIN_POST {

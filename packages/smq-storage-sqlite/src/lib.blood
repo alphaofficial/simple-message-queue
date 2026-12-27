@@ -536,6 +536,14 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
         std.sync.Shared.with_mutex(db_shared) { mut db =>
             try {
                 db.transaction_immediate { mut tx =>
+                    // 0. Drop messages past queue retention period before DLQ or delivery
+                    if req.retention_period_ms > 0i64 {
+                        let cutoff = smq_core.expiration_cutoff_ms(req.now_ms, req.retention_period_ms)
+                        let _ = tx.exec_params(
+                            "DELETE FROM messages WHERE queue_name = ? AND created_at_ms <= ?",
+                            [p_text(req.queue_name), p_int(cutoff)],
+                        )?
+                    }
                     // 1. Move messages exceeding max_receive_count to DLQ atomically
                     if req.max_receive_count > 0u32 {
                         if req.dlq_name is .Some(dlq) && !dlq.is_empty() {
@@ -648,12 +656,18 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                                     continue
                                 }
                             }
+                            if m.receive_count == 0u32 {
+                                m.attributes.insert("ApproximateFirstReceiveTimestamp", "${req.now_ms}")
+                            }
                             m.receive_count += 1u32
                             m.receipt_handle = new_uuid()
                             m.visible_at_ms = new_vis
+                            let abuf = std.bytes.Bytes.with_capacity(64u64)
+                            smq_protocol.encode_str_map_json(m.attributes, mut abuf)
+                            let attrs_json = abuf.to_str() ?? "{}"
                             tx.exec_params(
-                                "UPDATE messages SET receive_count = ?, receipt_handle = ?, visible_at_ms = ? WHERE id = ?",
-                                [p_int(m.receive_count.to_i64()), p_text(m.receipt_handle), p_int(new_vis), p_text(m.id)],
+                                "UPDATE messages SET receive_count = ?, receipt_handle = ?, visible_at_ms = ?, attributes = ? WHERE id = ?",
+                                [p_int(m.receive_count.to_i64()), p_text(m.receipt_handle), p_int(new_vis), p_text(attrs_json), p_text(m.id)],
                             )?
                             out.push(move m)
                         }

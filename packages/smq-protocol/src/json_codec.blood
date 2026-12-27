@@ -143,7 +143,9 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
     }
     if action == "ListQueues" {
         let prefix = root.str_or("QueueNamePrefix", "")?
-        return .ListQueues { prefix }
+        let max_results: Option<u32> = if root.opt_u64("MaxResults")? is .Some(m) { .Some(m.to_u32()) } else { .None }
+        let next_token = root.opt_str("NextToken")?
+        return .ListQueues { prefix, max_results, next_token }
     }
     if action == "GetQueueUrl" {
         let name = root.str_or("QueueName", "")?
@@ -299,6 +301,17 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
         let queue_url = root.str_or("QueueUrl", "")?
         return .PurgeQueue { queue_url }
     }
+    if action == "ListDeadLetterSourceQueues" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let max_results: Option<u32> = if root.opt_u64("MaxResults")? is .Some(m) { .Some(m.to_u32()) } else { .None }
+        let next_token = root.opt_str("NextToken")?
+        return .ListDeadLetterSourceQueues { queue_url, max_results, next_token }
+    }
+    if action == "StartMessageMoveTask" {
+        let source_arn = root.str_or("SourceArn", "")?
+        let destination_arn = root.opt_str("DestinationArn")?
+        return .StartMessageMoveTask { source_arn, destination_arn }
+    }
 
     fail smq_core.sqs_bad_request("InvalidAction", "Unsupported action: $action")
 }
@@ -349,13 +362,36 @@ pub fn encode_json_result(result: SqsResult, mut out: std.bytes.Bytes) {
         .ChangeMessageVisibility => out.push_str("{}")
         .SetQueueAttributes => out.push_str("{}")
         .PurgeQueue => out.push_str("{}")
-        .ListQueues { queue_urls } => {
+        .ListQueues { queue_urls, next_token } => {
             out.push_str("{\"QueueUrls\":[")
             for i in 0u64..queue_urls.len() {
                 if i > 0u64 { out.push_byte(',') }
                 std.json.push_str(mut out, queue_urls[i])
             }
-            out.push_str("]}")
+            out.push_byte(']')
+            if next_token is .Some(nt) && !nt.is_empty() {
+                out.push_str(",\"NextToken\":")
+                std.json.push_str(mut out, nt)
+            }
+            out.push_byte('}')
+        }
+        .ListDeadLetterSourceQueues { queue_urls, next_token } => {
+            out.push_str("{\"queueUrls\":[")
+            for i in 0u64..queue_urls.len() {
+                if i > 0u64 { out.push_byte(',') }
+                std.json.push_str(mut out, queue_urls[i])
+            }
+            out.push_byte(']')
+            if next_token is .Some(nt) && !nt.is_empty() {
+                out.push_str(",\"NextToken\":")
+                std.json.push_str(mut out, nt)
+            }
+            out.push_byte('}')
+        }
+        .StartMessageMoveTask { task_handle } => {
+            out.push_str("{\"TaskHandle\":")
+            std.json.push_str(mut out, task_handle)
+            out.push_byte('}')
         }
         .SendMessage(r) => {
             out.push_str("{\"MessageId\":")

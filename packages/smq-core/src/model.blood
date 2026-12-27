@@ -77,6 +77,15 @@ pub struct ReceiveQuery {
     pub is_fifo: bool
     pub max_receive_count: u32
     pub dlq_name: Option<str>
+    pub retention_period_ms: i64
+}
+
+pub fn expiration_cutoff_ms(now_ms: i64, retention_period_ms: i64) -> i64 {
+    now_ms - retention_period_ms
+}
+
+pub fn is_message_expired(created_at_ms: i64, retention_period_ms: i64, now_ms: i64) -> bool {
+    retention_period_ms > 0i64 && created_at_ms <= now_ms - retention_period_ms
 }
 
 @derive(Eq)

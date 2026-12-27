@@ -338,6 +338,31 @@ priv fn send_one_scylla(opts: ScyllaOptions, msg: smq_core.Message, dedup_window
     .Inserted
 }
 
+priv fn scan_all_queues(opts: ScyllaOptions) -> Vec<smq_core.Queue> needs { http.Client, std.sys.Clock } fails { smq_core.StorageError } {
+    let sbuf = std.bytes.Bytes.with_capacity(128u64)
+    sbuf.push_str("{\"TableName\":")
+    std.json.push_str(mut sbuf, tbl_queues(opts))
+    sbuf.push_byte('}')
+    let reply = ddb_call(opts, "Scan", sbuf.to_str() ?? "{}")?
+    if reply.status != 200u16 {
+        fail .Backend { detail: ddb_error_message(reply) }
+    }
+    let out: Vec<smq_core.Queue> = []
+    let root = std.json.Cursor.new(reply.body.view_of())
+    let _ = try {
+        if root.opt_field("Items")? is .Some(arr) {
+            let cur = arr
+            while cur.next_elem()? is .Some(it) {
+                out.push(decode_queue_item(it))
+            }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    out
+}
+
 pub layer ScyllaStorage(opts: ScyllaOptions): smq_core.SmqStorage needs { http.Client, std.sys.Clock, std.sys.Random } fails { smq_core.StorageError } {
     let _init: () = init_scylla_tables(opts)?
 
@@ -511,6 +536,10 @@ pub layer ScyllaStorage(opts: ScyllaOptions): smq_core.SmqStorage needs { http.C
             if claimed.len() >= req.max_messages.to_u64() { break }
             let (sk, orig) = items[i]
             let m = orig.clone()
+            if smq_core.is_message_expired(m.created_at_ms, req.retention_period_ms, req.now_ms) {
+                let _ = try { delete_message_by_key(opts, req.queue_name, sk)?; true } catch { _ => false }
+                continue
+            }
             if m.visible_at_ms > req.now_ms { continue }
 
             // Move to DLQ if max_receive_count exceeded
@@ -538,17 +567,27 @@ pub layer ScyllaStorage(opts: ScyllaOptions): smq_core.SmqStorage needs { http.C
 
             // Atomic conditional UpdateItem (Alternator LWT / Raft)
             let new_rh = new_uuid()
-            let ubuf = std.bytes.Bytes.with_capacity(384u64)
+            let first_recv = m.receive_count == 0u32
+            if first_recv {
+                m.attributes.insert("ApproximateFirstReceiveTimestamp", "${req.now_ms}")
+            }
+            let abuf = std.bytes.Bytes.with_capacity(64u64)
+            smq_protocol.encode_str_map_json(m.attributes, mut abuf)
+            let attrs_json = abuf.to_str() ?? "{}"
+
+            let ubuf = std.bytes.Bytes.with_capacity(448u64)
             ubuf.push_str("{\"TableName\":")
             std.json.push_str(mut ubuf, tbl_messages(opts))
             ubuf.push_str(",\"Key\":{")
             push_av_s(mut ubuf, "queue_name", req.queue_name, true)
             push_av_s(mut ubuf, "sk", sk, false)
-            ubuf.push_str("},\"UpdateExpression\":\"SET visible_at_ms = :nv, receipt_handle = :nrh, receive_count = receive_count + :one\",\"ConditionExpression\":\"visible_at_ms <= :now AND receipt_handle = :orh\",\"ExpressionAttributeValues\":{\":nv\":{\"N\":\"")
+            ubuf.push_str("},\"UpdateExpression\":\"SET visible_at_ms = :nv, receipt_handle = :nrh, receive_count = receive_count + :one, #a = :aj\",\"ExpressionAttributeNames\":{\"#a\":\"attributes\"},\"ConditionExpression\":\"visible_at_ms <= :now AND receipt_handle = :orh\",\"ExpressionAttributeValues\":{\":nv\":{\"N\":\"")
             ubuf.push_i64(new_vis)
             ubuf.push_str("\"},\":nrh\":{\"S\":")
             std.json.push_str(mut ubuf, new_rh)
-            ubuf.push_str("},\":one\":{\"N\":\"1\"},\":now\":{\"N\":\"")
+            ubuf.push_str("},\":one\":{\"N\":\"1\"},\":aj\":{\"S\":")
+            std.json.push_str(mut ubuf, attrs_json)
+            ubuf.push_str("},\":now\":{\"N\":\"")
             ubuf.push_i64(req.now_ms)
             ubuf.push_str("\"},\":orh\":{\"S\":")
             std.json.push_str(mut ubuf, m.receipt_handle)
@@ -637,8 +676,24 @@ pub layer ScyllaStorage(opts: ScyllaOptions): smq_core.SmqStorage needs { http.C
     }
 
     fn sweep_expired(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
-        // Native Alternator/DynamoDB TTL expires messages & dedup entries automatically
-        0u64
+        let removed = 0u64
+        let lim = limit.to_u64()
+        let queues = scan_all_queues(opts)?
+        for qi in 0u64..queues.len() {
+            if removed >= lim { break }
+            let q = queues[qi]
+            let ret_ms = q.message_retention_period.to_i64() * 1000i64
+            let items = query_queue_messages(opts, q.name, 200u32)?
+            for mi in 0u64..items.len() {
+                if removed >= lim { break }
+                let (sk, m) = items[mi]
+                if smq_core.is_message_expired(m.created_at_ms, ret_ms, now_ms) {
+                    let _ = try { delete_message_by_key(opts, q.name, sk)?; true } catch { _ => false }
+                    removed += 1u64
+                }
+            }
+        }
+        removed
     }
 
     fn redrive_messages(dlq_name: str, message_ids: Vec<str>, source_queue: str, now_ms: i64) -> u64 fails { smq_core.StorageError } {

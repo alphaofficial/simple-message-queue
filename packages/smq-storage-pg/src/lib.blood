@@ -604,6 +604,15 @@ pub layer PostgresStorage(opts: PgConnectOptions): smq_core.SmqStorage needs { s
             let qs = st.qschema.clone()
             try {
                 st.conn.simple_query("BEGIN")?
+                if req.retention_period_ms > 0i64 {
+                    let cutoff = smq_core.expiration_cutoff_ms(req.now_ms, req.retention_period_ms)
+                    let _ = st.conn.query(
+                        "DELETE FROM ${qs}.messages WHERE queue_name = $1 AND created_at_ms <= $2",
+                        [pt(req.queue_name), pi(cutoff)],
+                        0u64,
+                        .None,
+                    )?
+                }
                 if req.max_receive_count > 0u32 {
                     if req.dlq_name is .Some(dlq) && !dlq.is_empty() {
                         let dlq_exists = st.conn.query("SELECT 1 FROM ${qs}.queues WHERE name = $1", [pt(dlq)], 0u64, .None)?
@@ -660,7 +669,8 @@ pub layer PostgresStorage(opts: PgConnectOptions): smq_core.SmqStorage needs { s
                     UPDATE ${qs}.messages m
                     SET receive_count = m.receive_count + 1,
                         receipt_handle = md5(random()::text || clock_timestamp()::text || m.id),
-                        visible_at_ms = $5
+                        visible_at_ms = $5,
+                        attributes = CASE WHEN m.receive_count = 0 THEN jsonb_set(COALESCE(NULLIF(m.attributes, '')::jsonb, '{}'::jsonb), '{ApproximateFirstReceiveTimestamp}', to_jsonb($2::text))::text ELSE m.attributes END
                     FROM candidates c
                     WHERE m.id = c.id
                     RETURNING m.id, m.queue_name, m.body, m.attributes, m.message_attributes, m.receipt_handle,
@@ -681,7 +691,8 @@ pub layer PostgresStorage(opts: PgConnectOptions): smq_core.SmqStorage needs { s
                     UPDATE ${qs}.messages m
                     SET receive_count = m.receive_count + 1,
                         receipt_handle = md5(random()::text || clock_timestamp()::text || m.id),
-                        visible_at_ms = $5
+                        visible_at_ms = $5,
+                        attributes = CASE WHEN m.receive_count = 0 THEN jsonb_set(COALESCE(NULLIF(m.attributes, '')::jsonb, '{}'::jsonb), '{ApproximateFirstReceiveTimestamp}', to_jsonb($2::text))::text ELSE m.attributes END
                     FROM candidates c
                     WHERE m.id = c.id
                     RETURNING m.id, m.queue_name, m.body, m.attributes, m.message_attributes, m.receipt_handle,

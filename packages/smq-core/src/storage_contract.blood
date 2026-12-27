@@ -70,6 +70,7 @@ pub fn run_storage_contract() needs { SmqStorage } fails { StorageError } {
         is_fifo: false,
         max_receive_count: 1u32,
         dlq_name: .Some("c-orders-dlq"),
+        retention_period_ms: 1209600000,
     })?
     assert r1.len() == 1u64
     assert r1[0].body == "hello standard"
@@ -89,6 +90,7 @@ pub fn run_storage_contract() needs { SmqStorage } fails { StorageError } {
         is_fifo: false,
         max_receive_count: 1u32,
         dlq_name: .Some("c-orders-dlq"),
+        retention_period_ms: 1209600000,
     })?
     assert r2.is_empty()
 
@@ -148,6 +150,7 @@ pub fn run_storage_contract() needs { SmqStorage } fails { StorageError } {
         is_fifo: true,
         max_receive_count: 0u32,
         dlq_name: .None,
+        retention_period_ms: 1209600000,
     })?
     assert fr1.len() == 1u64
     assert fr1[0].body == "G1-1"
@@ -161,6 +164,7 @@ pub fn run_storage_contract() needs { SmqStorage } fails { StorageError } {
         is_fifo: true,
         max_receive_count: 0u32,
         dlq_name: .None,
+        retention_period_ms: 1209600000,
     })?
     assert fr2.len() == 1u64
     assert fr2[0].body == "G2-1"
@@ -188,6 +192,7 @@ pub fn run_storage_contract() needs { SmqStorage } fails { StorageError } {
         is_fifo: true,
         max_receive_count: 0u32,
         dlq_name: .None,
+        retention_period_ms: 1209600000,
     })?
     assert fr3.len() == 1u64
     assert fr3[0].body == "G1-2"
@@ -215,4 +220,61 @@ pub fn run_storage_contract() needs { SmqStorage } fails { StorageError } {
     SmqStorage.delete_access_key("AKIA_CONTRACT_1")?
     let k3 = SmqStorage.get_access_key("AKIA_CONTRACT_1")?
     assert k3.is_none()
+
+    // 7. Message retention expiration & ApproximateFirstReceiveTimestamp
+    let exp_q = default_queue("c-exp", "http://localhost:8080/c-exp", 1000)
+    exp_q.message_retention_period = 60u32
+    SmqStorage.create_queue(exp_q)?
+
+    let em1 = make_test_msg("em1", "c-exp", "fresh", 1000, 1000, 0u32)
+    let _ = SmqStorage.send_message(em1, 0)?
+
+    // Receive at t=5000 -> ApproximateFirstReceiveTimestamp must be 5000, not 1000
+    let er1 = SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: "c-exp",
+        max_messages: 1u32,
+        visibility_timeout_ms: 1000,
+        now_ms: 5000,
+        is_fifo: false,
+        max_receive_count: 0u32,
+        dlq_name: .None,
+        retention_period_ms: 60000,
+    })?
+    assert er1.len() == 1u64
+    assert (er1[0].attributes.get_cloned("ApproximateFirstReceiveTimestamp") ?? "") == "5000"
+
+    // Retry at t=10000 -> ApproximateFirstReceiveTimestamp stays 5000
+    let er2 = SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: "c-exp",
+        max_messages: 1u32,
+        visibility_timeout_ms: 1000,
+        now_ms: 10000,
+        is_fifo: false,
+        max_receive_count: 0u32,
+        dlq_name: .None,
+        retention_period_ms: 60000,
+    })?
+    assert er2.len() == 1u64
+    assert (er2[0].attributes.get_cloned("ApproximateFirstReceiveTimestamp") ?? "") == "5000"
+
+    // After retention expires (t=62000 >= 1000 + 60000), receive MUST NOT deliver it
+    let er3 = SmqStorage.receive_messages(ReceiveQuery {
+        queue_name: "c-exp",
+        max_messages: 1u32,
+        visibility_timeout_ms: 1000,
+        now_ms: 62000,
+        is_fifo: false,
+        max_receive_count: 0u32,
+        dlq_name: .None,
+        retention_period_ms: 60000,
+    })?
+    assert er3.len() == 0u64
+
+    // sweep_expired actively purges expired messages
+    let em2 = make_test_msg("em2", "c-exp", "stale", 1000, 1000, 0u32)
+    let _ = SmqStorage.send_message(em2, 0)?
+    let swept = SmqStorage.sweep_expired(62000, 100u32)?
+    assert swept >= 1u64
+
+    SmqStorage.delete_queue("c-exp")?
 }

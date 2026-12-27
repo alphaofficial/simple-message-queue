@@ -201,6 +201,9 @@ pub layer MemStorage: smq_core.SmqStorage needs { std.sys.Random } {
             let out: Vec<smq_core.Message> = []
             for i in 0u64..msgs.len() {
                 let m = msgs[i].clone()
+                if smq_core.is_message_expired(m.created_at_ms, req.retention_period_ms, req.now_ms) {
+                    continue
+                }
                 if req.max_receive_count > 0u32 && m.receive_count >= req.max_receive_count && m.visible_at_ms <= req.now_ms {
                     if req.dlq_name is .Some(dlq) && !dlq.is_empty() {
                         m.queue_name = dlq.clone()
@@ -224,6 +227,9 @@ pub layer MemStorage: smq_core.SmqStorage needs { std.sys.Random } {
                 }
 
                 if out.len() < req.max_messages.to_u64() && m.visible_at_ms <= req.now_ms && !group_blocked {
+                    if m.receive_count == 0u32 {
+                        m.attributes.insert("ApproximateFirstReceiveTimestamp", "${req.now_ms}")
+                    }
                     m.receive_count += 1u32
                     m.receipt_handle = new_uuid_str()
                     m.visible_at_ms = req.now_ms + req.visibility_timeout_ms
@@ -327,7 +333,38 @@ pub layer MemStorage: smq_core.SmqStorage needs { std.sys.Random } {
     }
 
     fn sweep_expired(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
-        0u64
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let removed = 0u64
+            let dedup_keys = s.dedup.keys()
+            for i in 0u64..dedup_keys.len() {
+                let dk = dedup_keys[i]
+                if s.dedup.get_cloned(dk) is .Some(entry) {
+                    if entry.expires_at_ms <= now_ms {
+                        let _ = s.dedup.remove(dk)
+                        removed += 1u64
+                    }
+                }
+            }
+            let qnames = s.queues.keys()
+            let lim = limit.to_u64()
+            for qi in 0u64..qnames.len() {
+                let qn = qnames[qi]
+                let .Some(q) = s.queues.get_cloned(qn) else { continue }
+                let ret_ms = q.message_retention_period.to_i64() * 1000i64
+                let msgs = s.messages.remove(qn) ?? []
+                let kept: Vec<smq_core.Message> = []
+                for mi in 0u64..msgs.len() {
+                    let m = msgs[mi].clone()
+                    if removed < lim && smq_core.is_message_expired(m.created_at_ms, ret_ms, now_ms) {
+                        removed += 1u64
+                    } else {
+                        kept.push(move m)
+                    }
+                }
+                s.messages.insert(qn.clone(), move kept)
+            }
+            removed
+        }
     }
 
     fn redrive_messages(dlq_name: str, message_ids: Vec<str>, source_queue: str, now_ms: i64) -> u64 fails { smq_core.StorageError } {

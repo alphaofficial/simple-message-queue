@@ -99,6 +99,35 @@ pub fn json_error(status: u16, msg: str) -> http.Response {
     json_response(status, out.to_str() ?? "{\"error\":\"internal\"}")
 }
 
+pub fn handle_metrics(started_ms: i64, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let queues = try {
+        smq_core.SmqStorage.list_queues("")?
+    } catch {
+        _ => return http.Response.text(503u16, "# storage unavailable\n").with_content_type("text/plain; version=0.0.4; charset=utf-8")
+    }
+    let uptime_s = if now_ms > started_ms { ((now_ms - started_ms) / 1000).to_u64() } else { 0u64 }
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("# HELP smq_up Whether Simple Message Queue storage is healthy (1=up).\n# TYPE smq_up gauge\nsmq_up 1\n")
+    out.push_str("# HELP smq_uptime_seconds Process uptime in seconds.\n# TYPE smq_uptime_seconds gauge\nsmq_uptime_seconds ${uptime_s}\n")
+    out.push_str("# HELP smq_queues_total Total number of queues.\n# TYPE smq_queues_total gauge\nsmq_queues_total ${queues.len()}\n")
+    out.push_str("# HELP smq_messages_available Available messages per queue.\n# TYPE smq_messages_available gauge\n")
+    out.push_str("# HELP smq_messages_in_flight In-flight messages per queue.\n# TYPE smq_messages_in_flight gauge\n")
+    out.push_str("# HELP smq_messages_delayed Delayed messages per queue.\n# TYPE smq_messages_delayed gauge\n")
+    for i in 0u64..queues.len() {
+        let q = queues[i]
+        let stats = try {
+            smq_core.SmqStorage.get_queue_stats(q.name, now_ms)?
+        } catch {
+            _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
+        }
+        out.push_str("smq_messages_available{queue=\"${q.name}\"} ${stats.available}\n")
+        out.push_str("smq_messages_in_flight{queue=\"${q.name}\"} ${stats.in_flight}\n")
+        out.push_str("smq_messages_delayed{queue=\"${q.name}\"} ${stats.delayed}\n")
+    }
+    http.Response.text(200u16, out.to_str() ?? "smq_up 1\n")
+        .with_content_type("text/plain; version=0.0.4; charset=utf-8")
+}
+
 pub fn handle_health() -> http.Response needs { smq_core.SmqStorage } {
     let ok = try {
         let _ = smq_core.SmqStorage.list_queues("")?
