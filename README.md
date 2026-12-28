@@ -26,7 +26,7 @@
 
 - **Drop-in AWS SQS compatibility** — Works with official AWS SDKs (Node/TS, Python `boto3`, Go, Java, Rust) over both JSON 1.0 and Query XML protocols, including SigV4 authentication.
 - **Standard & FIFO queues** — Message group locking, content-based & 5-minute deduplication, delivery delays, long polling (`WaitTimeSeconds` up to 20s), visibility timeouts, batch operations, and dead-letter queues with redrive.
-- **Pluggable storage** — Switch between `sqlite`, `postgres`, `scylla` (Alternator / DynamoDB), or `memory` with one environment variable. All adapters ship in the same binary and Docker image.
+- **Pluggable storage** — Switch between `sqlite`, `postgres`, or `memory` with one environment variable. All adapters ship in the same binary and Docker image.
 - **Built-in web console** — Create queues, inspect and send messages, redrive DLQs, manage Access Keys, and copy ready-to-run SDK/MCP snippets at `/`.
 - **Native MCP server** — Expose your queues to Claude Code, Cursor, VS Code, or any MCP client at `POST /mcp` with zero sidecars.
 
@@ -62,7 +62,6 @@ Select a backend with `STORAGE_ADAPTER`.
 |---|---|---|---|
 | **SQLite** (default) | `sqlite` | Single-node, sub-ms latency, zero extra infra | `docker compose up -d` |
 | **PostgreSQL** | `postgres` | Multi-replica HA, existing Postgres & backups | `docker compose -f docker-compose.postgres.yml up -d` |
-| **ScyllaDB / DynamoDB** | `scylla` / `dynamodb` | Multi-replica HA over Alternator / DynamoDB API | `docker compose -f docker-compose.scylla.yml up -d` |
 | **In-Memory** | `memory` | Ephemeral local tests and CI | `STORAGE_ADAPTER=memory ./bin/smq` |
 
 ---
@@ -126,14 +125,9 @@ See [docs/mcp.md](docs/mcp.md) for Cursor and VS Code configs, `CLAUDE.md` rules
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
 | `BASE_URL` | `http://localhost:PORT` | Base URL returned in queue URLs |
-| `STORAGE_ADAPTER` | `sqlite` | `sqlite`, `postgres`, `scylla`, `dynamodb`, or `memory` |
+| `STORAGE_ADAPTER` | `sqlite` | `sqlite`, `postgres`, or `memory` |
 | `SQLITE_DB_PATH` | `./smq.db` | SQLite database file path |
 | `DATABASE_URL` | — | PostgreSQL connection string (`postgres` adapter) |
-| `SCYLLA_ENDPOINT` | `http://localhost:8000` | ScyllaDB Alternator or DynamoDB endpoint URL |
-| `SCYLLA_ACCESS_KEY` | — | Access key for ScyllaDB / DynamoDB |
-| `SCYLLA_SECRET_KEY` | — | Secret key for ScyllaDB / DynamoDB |
-| `SCYLLA_REGION` | `us-east-1` | Signing region for ScyllaDB / DynamoDB |
-| `SCYLLA_TABLE_PREFIX` | `smq_` | Table name prefix for ScyllaDB / DynamoDB |
 | `ADMIN_USERNAME` | — | Web console admin username |
 | `ADMIN_PASSWORD` | — | Web console admin password |
 | `SMQ_AUTH_MODE` | `auto` | Auth mode: `auto`, `sigv4`, or `open` |
@@ -143,8 +137,9 @@ See [docs/mcp.md](docs/mcp.md) for Cursor and VS Code configs, `CLAUDE.md` rules
 
 ## Supported SQS Operations
 
-- **Queues:** `CreateQueue`, `DeleteQueue`, `ListQueues`, `GetQueueUrl`, `GetQueueAttributes`, `SetQueueAttributes`, `PurgeQueue`
+- **Queues:** `CreateQueue`, `DeleteQueue`, `ListQueues`, `GetQueueUrl`, `GetQueueAttributes`, `SetQueueAttributes`, `PurgeQueue`, `TagQueue`, `UntagQueue`, `ListQueueTags`
 - **Messages:** `SendMessage`, `SendMessageBatch`, `ReceiveMessage`, `DeleteMessage`, `DeleteMessageBatch`, `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch`
+- **Dead-letter queues:** `ListDeadLetterSourceQueues`, `StartMessageMoveTask`
 
 ---
 
@@ -160,7 +155,7 @@ SMQ_DEV=1 ADMIN_USERNAME=root ADMIN_PASSWORD=password ./bin/smq
 # Unit and shared storage contract tests
 blood test
 
-# End-to-end AWS SDK v3 + MCP suite (memory | sqlite | postgres | scylla | all)
+# End-to-end AWS SDK v3 + MCP suite (memory | sqlite | postgres | all)
 ./scripts/test-e2e.sh all
 ```
 

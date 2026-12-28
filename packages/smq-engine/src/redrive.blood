@@ -1,0 +1,80 @@
+namespace smq_engine;
+
+pub struct RedriveOutcome {
+    pub moved: u64
+    pub destinations: Vec<str>
+}
+
+/// Returns each message to the queue it was dead-lettered from.
+/// Messages without a recorded source go to the only queue linked to the DLQ. When that is
+/// ambiguous, or the source queue is gone, they stay in the DLQ.
+pub fn redrive_to_sources(
+    engine: SmqEngine,
+    dlq_name: str,
+    messages: Vec<smq_core.Message>,
+    now_ms: i64,
+) -> RedriveOutcome needs { smq_core.SmqStorage } fails { smq_core.SqsError } {
+    let queues = try { smq_core.SmqStorage.list_queues("")? } catch { e => fail map_storage_err(e) }
+    let queue_names: Set<str> = Set.new()
+    let linked_sources: Vec<str> = []
+    for i in 0u64..queues.len() {
+        queue_names.insert(queues[i].name.clone())
+        if queues[i].dead_letter_queue_name is .Some(target) && target == dlq_name {
+            linked_sources.push(queues[i].name.clone())
+        }
+    }
+    if messages.is_empty() && linked_sources.is_empty() {
+        fail smq_core.sqs_bad_request("ResourceNotFoundException", "No source queue found for DLQ: ${dlq_name}")
+    }
+
+    let ids_by_destination: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    for i in 0u64..messages.len() {
+        let recorded_arn = messages[i].attributes.get_cloned(smq_core.DEAD_LETTER_SOURCE_ARN_ATTRIBUTE) ?? ""
+        let destination = if !recorded_arn.is_empty() {
+            smq_core.queue_name_from_arn(recorded_arn)
+        } else if linked_sources.len() == 1u64 {
+            linked_sources[0].clone()
+        } else {
+            ""
+        }
+        if !queue_names.contains(destination) {
+            continue
+        }
+        let ids = ids_by_destination.get_cloned(destination) ?? []
+        ids.push(messages[i].id.clone())
+        ids_by_destination.insert(destination, move ids)
+    }
+
+    let destinations = ids_by_destination.keys()
+    if !messages.is_empty() && destinations.is_empty() {
+        fail smq_core.sqs_bad_request(
+            "UnsupportedOperation",
+            "Could not determine the source queue of the messages in ${dlq_name}. Specify a destination queue.",
+        )
+    }
+
+    let moved = 0u64
+    for i in 0u64..destinations.len() {
+        let ids = ids_by_destination.get_cloned(destinations[i]) ?? []
+        moved += redrive_to_queue(engine, dlq_name, ids, destinations[i], now_ms)?
+    }
+    RedriveOutcome { moved, destinations }
+}
+
+pub fn redrive_to_queue(
+    engine: SmqEngine,
+    dlq_name: str,
+    message_ids: Vec<str>,
+    destination: str,
+    now_ms: i64,
+) -> u64 needs { smq_core.SmqStorage } fails { smq_core.SqsError } {
+    let moved = try {
+        smq_core.SmqStorage.redrive_messages(dlq_name, message_ids, destination, now_ms)?
+    } catch {
+        e => fail map_storage_err(e)
+    }
+    if moved > 0u64 {
+        engine.wait_hub.notify(destination)
+    }
+    moved
+}

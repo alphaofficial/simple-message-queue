@@ -1,0 +1,25 @@
+namespace smq_storage_sqlite;
+
+test "sqlite_opens_a_database_without_the_tags_column" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("smq-sqlite-upgrade-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let db_path = tmp.join("test.db")?
+        provide { SqliteStorage(db_path) } {
+            smq_core.SmqStorage.create_queue(smq_core.default_queue("kept", "http://localhost:8080/kept", 1000))?
+        }
+        let db = bsqlite.Database.open_rw(db_path)?
+        let dropped = try {
+            let _ = db.exec("ALTER TABLE queues DROP COLUMN tags")?
+            true
+        } catch {
+            _ => false
+        }
+        db.close()
+        assert dropped
+        provide { SqliteStorage(db_path) } {
+            let reopened = smq_core.SmqStorage.get_queue("kept")?
+            assert reopened is .Some(queue) && queue.tags.is_empty()
+        }
+    }
+}

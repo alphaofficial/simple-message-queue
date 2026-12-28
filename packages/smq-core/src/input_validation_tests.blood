@@ -1,0 +1,103 @@
+namespace smq_core;
+
+priv fn attribute_error(name: str, value: str) -> str {
+    let attributes: Map<str, str> = Map.new()
+    attributes.insert(name.clone(), value.clone())
+    try {
+        validate_queue_attributes(attributes)?
+        ""
+    } catch {
+        SqsError { code, .. } => code
+    }
+}
+
+test "queue_attributes_enforce_sqs_ranges" {
+    assert attribute_error("VisibilityTimeout", "43200") == ""
+    assert attribute_error("VisibilityTimeout", "43201") == "InvalidAttributeValue"
+    assert attribute_error("MessageRetentionPeriod", "60") == ""
+    assert attribute_error("MessageRetentionPeriod", "0") == "InvalidAttributeValue"
+    assert attribute_error("DelaySeconds", "-1") == "InvalidAttributeValue"
+    assert attribute_error("DelaySeconds", "abc") == "InvalidAttributeValue"
+    assert attribute_error("DelaySeconds", "99999999999999999999999") == "InvalidAttributeValue"
+    assert attribute_error("DelaySeconds", "") == ""
+}
+
+priv fn text_is_accepted(body: str, attribute_value: str) -> bool {
+    let attributes: Map<str, MessageAttribute> = Map.new()
+    attributes.insert("note", MessageAttribute { data_type: "String", string_value: .Some(attribute_value.clone()), binary_value: .None })
+    try {
+        validate_message_text(body, attributes)?
+        true
+    } catch {
+        SqsError { .. } => false
+    }
+}
+
+test "message_text_accepts_only_sqs_characters" {
+    assert text_is_accepted("tab\tline\r\n\u{e9}\u{1f600}\u{fffd}", "ok")
+    assert !text_is_accepted("nul\u{0}", "ok")
+    assert !text_is_accepted("bell\u{7}", "ok")
+    assert !text_is_accepted("\u{ffff}", "ok")
+    assert !text_is_accepted("ok", "nul\u{0}")
+}
+
+priv fn redrive_limit(count_json: str) -> u32 {
+    try {
+        parse_redrive_policy("{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:123456789012:jobs-dlq\"${count_json}}")?.max_receive_count
+    } catch {
+        SqsError { .. } => 0u32
+    }
+}
+
+test "redrive_policy_accepts_string_and_number_receive_limits" {
+    assert redrive_limit(",\"maxReceiveCount\":5") == 5u32
+    assert redrive_limit(",\"maxReceiveCount\":\"5\"") == 5u32
+    assert redrive_limit("") == 10u32
+    assert redrive_limit(",\"maxReceiveCount\":0") == 0u32
+    assert redrive_limit(",\"maxReceiveCount\":\"1001\"") == 0u32
+    assert redrive_limit(",\"maxReceiveCount\":\"many\"") == 0u32
+}
+
+priv fn message_attribute_is_accepted(name: str, data_type: str, value: str) -> bool {
+    let attributes: Map<str, MessageAttribute> = Map.new()
+    attributes.insert(name.clone(), MessageAttribute { data_type: data_type.clone(), string_value: .Some(value.clone()), binary_value: .None })
+    try {
+        validate_message_attributes(attributes)?
+        true
+    } catch {
+        SqsError { .. } => false
+    }
+}
+
+test "message_attributes_follow_sqs_rules" {
+    assert message_attribute_is_accepted("trace.id_1-x", "String", "v")
+    assert message_attribute_is_accepted("n", "Number.int", "-12.5e3")
+    for name in [".x", "x.", "a..b", "AWS.x", "amazon.x", "a b", ""] {
+        assert !message_attribute_is_accepted(name, "String", "v")
+    }
+    for number in ["abc", "1.2.3", "-", "1e", ""] {
+        assert !message_attribute_is_accepted("n", "Number", number)
+    }
+    assert !message_attribute_is_accepted("n", "Text", "v")
+    assert !message_attribute_is_accepted("n", "Binary", "not binary")
+}
+
+priv fn queue_name_is_accepted(name: str) -> bool {
+    try {
+        validate_queue_name(name)?
+        true
+    } catch {
+        SqsError { .. } => false
+    }
+}
+
+test "queue_names_follow_sqs_rules" {
+    let longest = "a".replace("a", "0123456789".replace("0", "0123456789012345678901234567890123456789012345678901234567890123456789"))
+    assert longest.len() == 79u64
+    assert queue_name_is_accepted("${longest}x")
+    assert !queue_name_is_accepted("${longest}xy")
+    assert queue_name_is_accepted("Orders_1-a.fifo")
+    for name in ["", ".fifo", "a.b", "a/b", "a b", "a.fifo.fifo"] {
+        assert !queue_name_is_accepted(name)
+    }
+}

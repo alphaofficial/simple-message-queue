@@ -12,11 +12,6 @@ pub struct ServerConfig {
     pub postgres_password: str
     pub postgres_db: str
     pub postgres_schema: str
-    pub scylla_endpoint: str
-    pub scylla_access_key: str
-    pub scylla_secret_key: str
-    pub scylla_region: str
-    pub scylla_table_prefix: str
     pub admin_username: str
     pub admin_password: str
     pub auth_mode: str
@@ -99,11 +94,6 @@ pub fn load_config() -> ServerConfig needs { std.sys.Env, std.sys.Fs } {
         postgres_password: cfg_get(dotenv, "POSTGRES_PASSWORD", ""),
         postgres_db: cfg_get(dotenv, "POSTGRES_DB", ""),
         postgres_schema: cfg_get(dotenv, "POSTGRES_SCHEMA", "smq"),
-        scylla_endpoint: cfg_get(dotenv, "SCYLLA_ENDPOINT", cfg_get(dotenv, "DYNAMODB_ENDPOINT", "http://localhost:8000")),
-        scylla_access_key: cfg_get(dotenv, "SCYLLA_ACCESS_KEY", cfg_get(dotenv, "DYNAMODB_ACCESS_KEY", "")),
-        scylla_secret_key: cfg_get(dotenv, "SCYLLA_SECRET_KEY", cfg_get(dotenv, "DYNAMODB_SECRET_KEY", "")),
-        scylla_region: cfg_get(dotenv, "SCYLLA_REGION", cfg_get(dotenv, "AWS_REGION", "us-east-1")),
-        scylla_table_prefix: cfg_get(dotenv, "SCYLLA_TABLE_PREFIX", "smq_"),
         admin_username: cfg_get(dotenv, "ADMIN_USERNAME", ""),
         admin_password: cfg_get(dotenv, "ADMIN_PASSWORD", ""),
         auth_mode: cfg_get(dotenv, "SMQ_AUTH_MODE", "auto"),

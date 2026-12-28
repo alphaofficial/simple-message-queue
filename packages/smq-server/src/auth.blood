@@ -159,9 +159,6 @@ pub fn verify_sqs_auth(
             }
         }
     }
-    if req.header("x-amz-content-sha256") is .Some(sh) {
-        hdr_map.insert("x-amz-content-sha256", sh)
-    }
 
     let method_str = match req.method() {
         .Get => "GET"
@@ -179,6 +176,7 @@ pub fn verify_sqs_auth(
     if !smq_core.verify_aws_signature(method_str, path_str, query_str, hdr_map, req.body_bytes(), secret, sig_data) {
         fail smq_core.sqs_forbidden("SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided")
     }
+    smq_core.validate_signature_time(sig_data.timestamp, now_ms)?
 
     if is_db_key {
         let _ = try {

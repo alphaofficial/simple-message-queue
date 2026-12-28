@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Unified E2E test runner for Simple Message Queue across all storage backends.
-# Usage: ./scripts/test-e2e.sh [memory|sqlite|postgres|scylla|all]
+# Usage: ./scripts/test-e2e.sh [memory|sqlite|postgres|all]
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${SMQ_BIN:-$ROOT_DIR/bin/smq}"
@@ -45,6 +45,12 @@ wait_for_health() {
   done
   echo "ERROR: SMQ did not become healthy at $url" >&2
   return 1
+}
+
+# Memory and SQLite run the same contract in the plain `blood test` suite.
+run_storage_contract() {
+  local env_name="$1" service_url="$2" test_name="$3"
+  (cd "$ROOT_DIR" && env "$env_name=$service_url" BLOOD_NO_VERDICT_CACHE=1 blood test "$test_name")
 }
 
 run_backend() {
@@ -91,33 +97,14 @@ run_backend() {
         done
         pg_url="postgres://smq:smq@127.0.0.1:15432/smq_test?sslmode=disable"
       fi
+      run_storage_contract SMQ_CONTRACT_PG_URL "$pg_url" smq_storage_pg.postgres_passes_shared_storage_contract
       PORT="$port" BASE_URL="$url" STORAGE_ADAPTER="postgres" DATABASE_URL="$pg_url" \
         ADMIN_USERNAME="test-access-key" ADMIN_PASSWORD="test-secret-key" SMQ_AUTH_MODE="auto" \
         "$BIN" >/tmp/smq-e2e-postgres.log 2>&1 &
       SMQ_PID=$!
       ;;
-    scylla)
-      local ddb_url="${SMQ_E2E_SCYLLA_URL:-}"
-      if [[ -z "$ddb_url" ]]; then
-        local ddb_name="smq-e2e-ddb-$$"
-        # Use lightweight DynamoDB Local (Alternator wire-compatible) for fast CI/local runs
-        docker run -d --rm --name "$ddb_name" \
-          -p 18000:8000 amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -inMemory -sharedDb >/dev/null
-        DOCKER_CONTAINERS+=("$ddb_name")
-        for _ in $(seq 1 60); do
-          if curl --noproxy '*' -sS --max-time 1 http://127.0.0.1:18000/ >/dev/null 2>&1; then break; fi
-          sleep 0.25
-        done
-        ddb_url="http://127.0.0.1:18000"
-      fi
-      PORT="$port" BASE_URL="$url" STORAGE_ADAPTER="scylla" SCYLLA_ENDPOINT="$ddb_url" \
-        SCYLLA_ACCESS_KEY="test" SCYLLA_SECRET_KEY="test" SCYLLA_REGION="us-east-1" \
-        ADMIN_USERNAME="test-access-key" ADMIN_PASSWORD="test-secret-key" SMQ_AUTH_MODE="auto" \
-        "$BIN" >/tmp/smq-e2e-scylla.log 2>&1 &
-      SMQ_PID=$!
-      ;;
     *)
-      echo "Unknown backend: $backend (expected memory|sqlite|postgres|scylla|all)" >&2
+      echo "Unknown backend: $backend (expected memory|sqlite|postgres|all)" >&2
       exit 1
       ;;
   esac
@@ -144,11 +131,12 @@ run_backend() {
 
 if [[ "$TARGETS" == "all" ]]; then
   PIDS=()
-  BACKENDS=(memory sqlite postgres scylla)
+  BACKENDS=(memory sqlite postgres)
   LOG_DIR="$(mktemp -d -t smq-e2e-logs-XXXXXX)"
   for i in "${!BACKENDS[@]}"; do
     b="${BACKENDS[$i]}"
     (
+      trap cleanup EXIT
       run_backend "$b" "$((PORT_BASE + i))"
     ) >"$LOG_DIR/${b}.out" 2>&1 &
     PIDS+=($!)

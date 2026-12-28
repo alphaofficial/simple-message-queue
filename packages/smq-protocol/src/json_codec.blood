@@ -4,6 +4,11 @@ priv fn bad_json(msg: str) -> smq_core.SqsError {
     smq_core.sqs_bad_request("InvalidRequest", msg)
 }
 
+/// Keeps oversized numbers oversized, so range checks reject them.
+priv fn saturating_u32(value: u64) -> u32 {
+    std.num.min(value, std.u32.MAX.to_u64()).to_u32()
+}
+
 pub fn decode_str_map(c: std.json.Cursor) -> Map<str, str> fails { std.json.Bad } {
     let out: Map<str, str> = Map.new()
     let cur = c
@@ -135,7 +140,8 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
         } else {
             Map.new()
         }
-        return .CreateQueue { name, attributes: attrs }
+        let tags = if root.opt_field("tags")? is .Some(tc) { decode_str_map(tc)? } else { Map.new() }
+        return .CreateQueue { name, attributes: attrs, tags }
     }
     if action == "DeleteQueue" {
         let queue_url = root.str_or("QueueUrl", "")?
@@ -143,7 +149,9 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
     }
     if action == "ListQueues" {
         let prefix = root.str_or("QueueNamePrefix", "")?
-        return .ListQueues { prefix }
+        let max_results: Option<u32> = if root.opt_u64("MaxResults")? is .Some(m) { .Some(saturating_u32(m)) } else { .None }
+        let next_token = root.opt_str("NextToken")?
+        return .ListQueues { prefix, max_results, next_token }
     }
     if action == "GetQueueUrl" {
         let name = root.str_or("QueueName", "")?
@@ -153,7 +161,7 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
         let queue_url = root.str_or("QueueUrl", "")?
         let body_str = root.str_or("MessageBody", "")?
         let delay: Option<u32> = if root.opt_u64("DelaySeconds")? is .Some(d) {
-            .Some(d.to_u32())
+            .Some(saturating_u32(d))
         } else {
             .None
         }
@@ -182,7 +190,7 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
                 let id = item.str_or("Id", "")?
                 let body_str = item.str_or("MessageBody", "")?
                 let delay: Option<u32> = if item.opt_u64("DelaySeconds")? is .Some(d) {
-                    .Some(d.to_u32())
+                    .Some(saturating_u32(d))
                 } else {
                     .None
                 }
@@ -207,14 +215,14 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
     }
     if action == "ReceiveMessage" {
         let queue_url = root.str_or("QueueUrl", "")?
-        let max_msgs = root.u64_or("MaxNumberOfMessages", 1u64)?.to_u32()
+        let max_msgs = saturating_u32(root.u64_or("MaxNumberOfMessages", 1u64)?)
         let vis: Option<u32> = if root.opt_u64("VisibilityTimeout")? is .Some(v) {
-            .Some(v.to_u32())
+            .Some(saturating_u32(v))
         } else {
             .None
         }
         let wait: Option<u32> = if root.opt_u64("WaitTimeSeconds")? is .Some(w) {
-            .Some(w.to_u32())
+            .Some(saturating_u32(w))
         } else {
             .None
         }
@@ -260,7 +268,7 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
     if action == "ChangeMessageVisibility" {
         let queue_url = root.str_or("QueueUrl", "")?
         let receipt_handle = root.str_or("ReceiptHandle", "")?
-        let vis = root.u64_or("VisibilityTimeout", 0u64)?.to_u32()
+        let vis = saturating_u32(root.u64_or("VisibilityTimeout", 0u64)?)
         return .ChangeMessageVisibility { queue_url, receipt_handle, visibility_timeout: vis }
     }
     if action == "ChangeMessageVisibilityBatch" {
@@ -271,7 +279,7 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
             while cur.next_elem()? is .Some(item) {
                 let id = item.str_or("Id", "")?
                 let receipt_handle = item.str_or("ReceiptHandle", "")?
-                let vis = item.u64_or("VisibilityTimeout", 0u64)?.to_u32()
+                let vis = saturating_u32(item.u64_or("VisibilityTimeout", 0u64)?)
                 entries.push(VisibilityBatchEntryInput { id, receipt_handle, visibility_timeout: vis })
             }
         }
@@ -299,7 +307,29 @@ priv fn decode_json_command_inner(action: str, body: [u8]) -> SqsCommand fails {
         let queue_url = root.str_or("QueueUrl", "")?
         return .PurgeQueue { queue_url }
     }
+    if action == "ListDeadLetterSourceQueues" {
+        let queue_url = root.str_or("QueueUrl", "")?
+        let max_results: Option<u32> = if root.opt_u64("MaxResults")? is .Some(m) { .Some(saturating_u32(m)) } else { .None }
+        let next_token = root.opt_str("NextToken")?
+        return .ListDeadLetterSourceQueues { queue_url, max_results, next_token }
+    }
+    if action == "StartMessageMoveTask" {
+        let source_arn = root.str_or("SourceArn", "")?
+        let destination_arn = root.opt_str("DestinationArn")?
+        return .StartMessageMoveTask { source_arn, destination_arn }
+    }
 
+    if action == "TagQueue" {
+        let tags = if root.opt_field("Tags")? is .Some(tc) { decode_str_map(tc)? } else { Map.new() }
+        return .TagQueue { queue_url: root.str_or("QueueUrl", "")?, tags }
+    }
+    if action == "UntagQueue" {
+        let tag_keys = if root.opt_field("TagKeys")? is .Some(kc) { decode_str_vec(kc)? } else { [] }
+        return .UntagQueue { queue_url: root.str_or("QueueUrl", "")?, tag_keys }
+    }
+    if action == "ListQueueTags" {
+        return .ListQueueTags { queue_url: root.str_or("QueueUrl", "")? }
+    }
     fail smq_core.sqs_bad_request("InvalidAction", "Unsupported action: $action")
 }
 
@@ -349,13 +379,36 @@ pub fn encode_json_result(result: SqsResult, mut out: std.bytes.Bytes) {
         .ChangeMessageVisibility => out.push_str("{}")
         .SetQueueAttributes => out.push_str("{}")
         .PurgeQueue => out.push_str("{}")
-        .ListQueues { queue_urls } => {
+        .ListQueues { queue_urls, next_token } => {
             out.push_str("{\"QueueUrls\":[")
             for i in 0u64..queue_urls.len() {
                 if i > 0u64 { out.push_byte(',') }
                 std.json.push_str(mut out, queue_urls[i])
             }
-            out.push_str("]}")
+            out.push_byte(']')
+            if next_token is .Some(nt) && !nt.is_empty() {
+                out.push_str(",\"NextToken\":")
+                std.json.push_str(mut out, nt)
+            }
+            out.push_byte('}')
+        }
+        .ListDeadLetterSourceQueues { queue_urls, next_token } => {
+            out.push_str("{\"queueUrls\":[")
+            for i in 0u64..queue_urls.len() {
+                if i > 0u64 { out.push_byte(',') }
+                std.json.push_str(mut out, queue_urls[i])
+            }
+            out.push_byte(']')
+            if next_token is .Some(nt) && !nt.is_empty() {
+                out.push_str(",\"NextToken\":")
+                std.json.push_str(mut out, nt)
+            }
+            out.push_byte('}')
+        }
+        .StartMessageMoveTask { task_handle } => {
+            out.push_str("{\"TaskHandle\":")
+            std.json.push_str(mut out, task_handle)
+            out.push_byte('}')
         }
         .SendMessage(r) => {
             out.push_str("{\"MessageId\":")
@@ -475,6 +528,13 @@ pub fn encode_json_result(result: SqsResult, mut out: std.bytes.Bytes) {
         .GetQueueAttributes { attributes } => {
             out.push_str("{\"Attributes\":")
             encode_str_map_json(attributes, mut out)
+            out.push_byte('}')
+        }
+        .TagQueue => out.push_str("{}")
+        .UntagQueue => out.push_str("{}")
+        .ListQueueTags { tags } => {
+            out.push_str("{\"Tags\":")
+            encode_str_map_json(tags, mut out)
             out.push_byte('}')
         }
     }

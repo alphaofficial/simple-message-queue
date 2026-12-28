@@ -163,40 +163,13 @@ pub fn main() -> u8 {
                     1u8
                 }
             }
-        } else if cfg.storage_adapter == "scylla" || cfg.storage_adapter == "dynamodb" {
-            std.sys.Stdio.eprintln("Initializing ScyllaDB Alternator / DynamoDB storage at ${cfg.scylla_endpoint}")
-            let scylla_opts = smq_storage_scylla.ScyllaOptions {
-                endpoint: cfg.scylla_endpoint.clone(),
-                access_key: cfg.scylla_access_key.clone(),
-                secret_key: cfg.scylla_secret_key.clone(),
-                aws_region: cfg.scylla_region.clone(),
-                table_prefix: cfg.scylla_table_prefix.clone(),
-            }
-            let fetch_cfg = http.ClientFetchConfig {
-                allow_http: true,
-                allow_private_ips: true,
-            }
-            try {
-                provide { http.DnsLookup, http.ClientFetch(fetch_cfg), smq_storage_scylla.ScyllaStorage(scylla_opts) } {
-                    run_server_with_storage(cfg, tmpl)
-                }
-            } catch {
-                smq_core.StorageError.Backend { detail } => {
-                    std.sys.Stdio.eprintln("Failed to initialize ScyllaDB Alternator storage: ${detail}")
-                    1u8
-                }
-                _ => {
-                    std.sys.Stdio.eprintln("Failed to initialize ScyllaDB Alternator storage")
-                    1u8
-                }
-            }
         } else if cfg.storage_adapter == "memory" {
             std.sys.Stdio.eprintln("Initializing in-memory storage (ephemeral)")
             provide { smq_engine.MemStorage } {
                 run_server_with_storage(cfg, tmpl)
             }
         } else {
-            std.sys.Stdio.eprintln("Unknown STORAGE_ADAPTER: ${cfg.storage_adapter} (expected sqlite, postgres, scylla, dynamodb, or memory)")
+            std.sys.Stdio.eprintln("Unknown STORAGE_ADAPTER: ${cfg.storage_adapter} (expected sqlite, postgres, or memory)")
             1u8
         }
     }

@@ -71,7 +71,7 @@ priv fn form_opt_u32(form: Map<str, str>, key: str) -> Option<u32> {
     }
     try {
         let v = std.num.parse_u64(s)?
-        .Some(v.to_u32())
+        .Some(std.num.min(v, std.u32.MAX.to_u64()).to_u32())
     } catch {
         std.Malformed { .. } | std.Overflow { .. } => .None
     }
@@ -97,7 +97,7 @@ priv fn parse_indexed_attributes(form: Map<str, str>, prefix: str) -> Map<str, s
 priv fn parse_indexed_message_attributes(form: Map<str, str>, prefix: str) -> Map<str, smq_core.MessageAttribute> {
     let attrs: Map<str, smq_core.MessageAttribute> = Map.new()
     let idx = 1u64
-    while idx <= 64u64 {
+    while idx <= smq_core.MAX_MESSAGE_ATTRIBUTES + 1u64 {
         let .Some(name) = form.get_cloned("${prefix}.${idx}.Name") else { break }
         let data_type = form.get_cloned("${prefix}.${idx}.Value.DataType") ?? "String"
         let string_value = form_opt_str(form, "${prefix}.${idx}.Value.StringValue")
@@ -135,6 +135,16 @@ priv fn parse_indexed_list(form: Map<str, str>, prefix: str) -> Vec<str> {
     out
 }
 
+priv fn parse_indexed_tags(form: Map<str, str>) -> Map<str, str> {
+    let tags: Map<str, str> = Map.new()
+    let idx = 1u64
+    while form.get_cloned("Tag.${idx}.Key") is .Some(key) {
+        tags.insert(key, form.get_cloned("Tag.${idx}.Value") ?? "")
+        idx += 1u64
+    }
+    tags
+}
+
 pub fn decode_form_command(body: [u8]) -> SqsCommand fails { smq_core.SqsError } {
     let form = parse_form_urlencoded(body)
     let action = form.get_cloned("Action") ?? ""
@@ -142,7 +152,7 @@ pub fn decode_form_command(body: [u8]) -> SqsCommand fails { smq_core.SqsError }
     if action == "CreateQueue" {
         let name = form.get_cloned("QueueName") ?? ""
         let attributes = parse_indexed_attributes(form, "Attribute")
-        return .CreateQueue { name, attributes }
+        return .CreateQueue { name, attributes, tags: parse_indexed_tags(form) }
     }
     if action == "DeleteQueue" {
         let queue_url = form.get_cloned("QueueUrl") ?? ""
@@ -150,7 +160,9 @@ pub fn decode_form_command(body: [u8]) -> SqsCommand fails { smq_core.SqsError }
     }
     if action == "ListQueues" {
         let prefix = form.get_cloned("QueueNamePrefix") ?? ""
-        return .ListQueues { prefix }
+        let max_results = form_opt_u32(form, "MaxResults")
+        let next_token = form_opt_str(form, "NextToken")
+        return .ListQueues { prefix, max_results, next_token }
     }
     if action == "GetQueueUrl" {
         let name = form.get_cloned("QueueName") ?? ""
@@ -290,6 +302,27 @@ pub fn decode_form_command(body: [u8]) -> SqsCommand fails { smq_core.SqsError }
         let queue_url = form.get_cloned("QueueUrl") ?? ""
         return .PurgeQueue { queue_url }
     }
+    if action == "ListDeadLetterSourceQueues" {
+        let queue_url = form.get_cloned("QueueUrl") ?? ""
+        let max_results = form_opt_u32(form, "MaxResults")
+        let next_token = form_opt_str(form, "NextToken")
+        return .ListDeadLetterSourceQueues { queue_url, max_results, next_token }
+    }
+    if action == "StartMessageMoveTask" {
+        let source_arn = form.get_cloned("SourceArn") ?? ""
+        let destination_arn = form_opt_str(form, "DestinationArn")
+        return .StartMessageMoveTask { source_arn, destination_arn }
+    }
+
+    if action == "TagQueue" {
+        return .TagQueue { queue_url: form.get_cloned("QueueUrl") ?? "", tags: parse_indexed_tags(form) }
+    }
+    if action == "UntagQueue" {
+        return .UntagQueue { queue_url: form.get_cloned("QueueUrl") ?? "", tag_keys: parse_indexed_list(form, "TagKey") }
+    }
+    if action == "ListQueueTags" {
+        return .ListQueueTags { queue_url: form.get_cloned("QueueUrl") ?? "" }
+    }
 
     fail smq_core.sqs_bad_request("InvalidAction", "Unknown action: $action")
 }
@@ -364,14 +397,36 @@ pub fn encode_xml_result(result: SqsResult, request_id: str, mut out: std.bytes.
             push_xml_metadata(mut out, request_id)
             out.push_str("</DeleteQueueResponse>")
         }
-        .ListQueues { queue_urls } => {
+        .ListQueues { queue_urls, next_token } => {
             out.push_str("<ListQueuesResponse><ListQueuesResult>")
             for i in 0u64..queue_urls.len() {
                 push_xml_elem(mut out, "QueueUrl", queue_urls[i])
             }
+            if next_token is .Some(nt) && !nt.is_empty() {
+                push_xml_elem(mut out, "NextToken", nt)
+            }
             out.push_str("</ListQueuesResult>")
             push_xml_metadata(mut out, request_id)
             out.push_str("</ListQueuesResponse>")
+        }
+        .ListDeadLetterSourceQueues { queue_urls, next_token } => {
+            out.push_str("<ListDeadLetterSourceQueuesResponse><ListDeadLetterSourceQueuesResult>")
+            for i in 0u64..queue_urls.len() {
+                push_xml_elem(mut out, "QueueUrl", queue_urls[i])
+            }
+            if next_token is .Some(nt) && !nt.is_empty() {
+                push_xml_elem(mut out, "NextToken", nt)
+            }
+            out.push_str("</ListDeadLetterSourceQueuesResult>")
+            push_xml_metadata(mut out, request_id)
+            out.push_str("</ListDeadLetterSourceQueuesResponse>")
+        }
+        .StartMessageMoveTask { task_handle } => {
+            out.push_str("<StartMessageMoveTaskResponse><StartMessageMoveTaskResult>")
+            push_xml_elem(mut out, "TaskHandle", task_handle)
+            out.push_str("</StartMessageMoveTaskResult>")
+            push_xml_metadata(mut out, request_id)
+            out.push_str("</StartMessageMoveTaskResponse>")
         }
         .SendMessage(r) => {
             out.push_str("<SendMessageResponse><SendMessageResult>")
@@ -528,6 +583,29 @@ pub fn encode_xml_result(result: SqsResult, request_id: str, mut out: std.bytes.
             out.push_str("<PurgeQueueResponse>")
             push_xml_metadata(mut out, request_id)
             out.push_str("</PurgeQueueResponse>")
+        }
+        .TagQueue => {
+            out.push_str("<TagQueueResponse>")
+            push_xml_metadata(mut out, request_id)
+            out.push_str("</TagQueueResponse>")
+        }
+        .UntagQueue => {
+            out.push_str("<UntagQueueResponse>")
+            push_xml_metadata(mut out, request_id)
+            out.push_str("</UntagQueueResponse>")
+        }
+        .ListQueueTags { tags } => {
+            out.push_str("<ListQueueTagsResponse><ListQueueTagsResult>")
+            let keys = tags.keys_view()
+            for i in 0u64..keys.len() {
+                out.push_str("<Tag>")
+                push_xml_elem(mut out, "Key", keys[i])
+                push_xml_elem(mut out, "Value", tags.get_cloned(keys[i]) ?? "")
+                out.push_str("</Tag>")
+            }
+            out.push_str("</ListQueueTagsResult>")
+            push_xml_metadata(mut out, request_id)
+            out.push_str("</ListQueueTagsResponse>")
         }
     }
 }

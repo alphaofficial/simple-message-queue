@@ -31,10 +31,6 @@ jobs:
           --health-interval=5s
           --health-timeout=3s
           --health-retries=10
-      dynamodb:
-        image: amazon/dynamodb-local:latest
-        ports:
-          - 18000:8000
 
     steps:
       - uses: actions/checkout@v4
@@ -80,5 +76,4 @@ jobs:
       - name: Run E2E suite across all storage backends
         env:
           SMQ_E2E_PG_URL: postgres://smq:smq@127.0.0.1:15432/smq_test?sslmode=disable
-          SMQ_E2E_SCYLLA_URL: http://127.0.0.1:18000
         run: ./scripts/test-e2e.sh all

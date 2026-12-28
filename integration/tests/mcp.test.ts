@@ -274,7 +274,7 @@ describe("MCP Server (POST /mcp)", () => {
       const redrive = await callTool("redrive_dlq", { dlq_name: dlqName });
       expect(redrive.isError).toBe(false);
       expect(redrive.parsed.redriven).toBe(1);
-      expect(redrive.parsed.source_queue).toBe(srcName);
+      expect(redrive.parsed.source_queues).toEqual([srcName]);
 
       // Message is back in source queue
       const back = await callTool("receive_messages", { queue_name: srcName });

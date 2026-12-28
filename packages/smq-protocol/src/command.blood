@@ -45,9 +45,9 @@ pub struct VisibilityBatchEntryInput {
 }
 
 pub enum SqsCommand {
-    CreateQueue { name: str, attributes: Map<str, str> }
+    CreateQueue { name: str, attributes: Map<str, str>, tags: Map<str, str> }
     DeleteQueue { queue_url: str }
-    ListQueues { prefix: str }
+    ListQueues { prefix: str, max_results: Option<u32>, next_token: Option<str> }
     GetQueueUrl { name: str }
     SendMessage(SendMessageInput)
     SendMessageBatch { queue_url: str, entries: Vec<SendBatchEntryInput> }
@@ -59,6 +59,11 @@ pub enum SqsCommand {
     GetQueueAttributes { queue_url: str, attribute_names: Vec<str> }
     SetQueueAttributes { queue_url: str, attributes: Map<str, str> }
     PurgeQueue { queue_url: str }
+    ListDeadLetterSourceQueues { queue_url: str, max_results: Option<u32>, next_token: Option<str> }
+    StartMessageMoveTask { source_arn: str, destination_arn: Option<str> }
+    TagQueue { queue_url: str, tags: Map<str, str> }
+    UntagQueue { queue_url: str, tag_keys: Vec<str> }
+    ListQueueTags { queue_url: str }
 }
 
 pub struct SendMessageOutput {
@@ -103,7 +108,7 @@ pub struct ReceivedMessageOut {
 pub enum SqsResult {
     CreateQueue { queue_url: str }
     DeleteQueue
-    ListQueues { queue_urls: Vec<str> }
+    ListQueues { queue_urls: Vec<str>, next_token: Option<str> }
     GetQueueUrl { queue_url: str }
     SendMessage(SendMessageOutput)
     SendMessageBatch { successful: Vec<SendBatchSuccess>, failed: Vec<BatchErrorEntry> }
@@ -115,4 +120,9 @@ pub enum SqsResult {
     GetQueueAttributes { attributes: Map<str, str> }
     SetQueueAttributes
     PurgeQueue
+    ListDeadLetterSourceQueues { queue_urls: Vec<str>, next_token: Option<str> }
+    StartMessageMoveTask { task_handle: str }
+    TagQueue
+    UntagQueue
+    ListQueueTags { tags: Map<str, str> }
 }

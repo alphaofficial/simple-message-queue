@@ -1010,10 +1010,10 @@
               <div style="font-weight:800;margin-bottom:12px">Send message</div>
               <div class="field"><label for="sb">Body</label><textarea id="sb" placeholder='{"event":"order.created"}'></textarea></div>
               <div class="grid-2">
-                <div class="field"><label for="sd">Delay (s)</label><input id="sd" type="number" placeholder="${q.delaySeconds}"></div>
-                ${q.fifoQueue ? '<div class="field"><label for="sg">Group ID</label><input id="sg" placeholder="group-1"></div>' : ''}
+                ${q.fifoQueue
+                  ? '<div class="field"><label for="sg">Group ID</label><input id="sg" placeholder="group-1"></div><div class="field"><label for="sdd">Dedup ID</label><input id="sdd" placeholder="Optional"></div>'
+                  : `<div class="field"><label for="sd">Delay (s)</label><input id="sd" type="number" placeholder="${q.delaySeconds}"></div>`}
               </div>
-              ${q.fifoQueue ? '<div class="field"><label for="sdd">Dedup ID</label><input id="sdd" placeholder="Optional"></div>' : ''}
               <button class="btn-pop" onclick="sendMsg()">Send →</button>
             </div>
             <div style="border:1.3px solid var(--line-strong);border-radius:10px;padding:16px;background:var(--card)">
@@ -1220,9 +1220,10 @@ _, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
       const body = document.getElementById('sb').value;
       if (!body) { toast('Body required'); return; }
       const p = { queueName: route.queue, messageBody: body };
-      const d = document.getElementById('sd').value;
-      if (d !== '') p.delaySeconds = parseInt(d, 10);
-      if (queueMeta.fifoQueue) {
+      if (!queueMeta.fifoQueue) {
+        const d = document.getElementById('sd').value;
+        if (d !== '') p.delaySeconds = parseInt(d, 10);
+      } else {
         p.messageGroupId = document.getElementById('sg').value.trim();
         const dd = document.getElementById('sdd').value.trim();
         if (dd) p.messageDeduplicationId = dd;
@@ -1246,7 +1247,7 @@ _, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
         polledMessages = (await res.json()).messages || [];
         await loadStatus();
       } else {
-        toast('Poll failed');
+        toast((await res.json()).error || 'Poll failed');
       }
     }
 
@@ -1268,6 +1269,7 @@ _, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
         method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ messageId: id })
       });
       if (res.ok) { toast('Redriven'); await loadStatus(); }
+      else toast((await res.json()).error || 'Redrive failed');
     }
 
     async function saveConfig() {
@@ -1313,8 +1315,25 @@ _, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
       } finally { if (btn) btn.disabled = false; }
     }
 
+    function confirmQueueDeletion(name) {
+      const queues = statusData.queues || [];
+      const dlq = queues.find(q => q.name === name)?.deadLetterQueueName;
+      if (!dlq || !queues.some(q => q.name === dlq)) {
+        return askConfirm(`Delete ${name}?`, 'The queue and all its messages will be permanently removed.', 'Delete');
+      }
+      const sharedWith = queues.filter(q => q.deadLetterQueueName === dlq && q.name !== name).map(q => q.name);
+      const sharedWarning = sharedWith.length
+        ? ` This also leaves ${sharedWith.join(', ')} without a dead-letter queue.`
+        : '';
+      return askConfirm(
+        `Delete ${name} and its DLQ?`,
+        `${name}, its dead-letter queue ${dlq}, and all messages in both will be permanently removed.${sharedWarning}`,
+        'Delete both'
+      );
+    }
+
     async function deleteQueue(name, btn) {
-      if (!await askConfirm(`Delete ${name}?`, 'The queue and all its messages will be permanently removed.', 'Delete')) return;
+      if (!await confirmQueueDeletion(name)) return;
       if (btn) btn.disabled = true;
       try {
         const res = await fetch(`/api/queues/${encodeURIComponent(name)}`, { method: 'DELETE' });
@@ -1383,9 +1402,14 @@ _, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
         attrs.FifoQueue = 'true';
         attrs.ContentBasedDeduplication = document.getElementById('cqCbd').checked ? 'true' : 'false';
       }
-      const dlq = document.getElementById('cqDlq').value.trim();
+      let dlq = document.getElementById('cqDlq').value.trim();
       if (dlq) {
-        await fetch('/api/queues', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ queueName: dlq, attributes: isFifo ? { FifoQueue: 'true' } : {} }) });
+        if (isFifo && !dlq.endsWith('.fifo')) dlq += '.fifo';
+        const dlqRes = await fetch('/api/queues', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ queueName: dlq, attributes: isFifo ? { FifoQueue: 'true' } : {} }) });
+        if (!dlqRes.ok) {
+          toast((await dlqRes.json()).error || 'Failed to create the dead-letter queue');
+          return;
+        }
         attrs.DeadLetterQueueName = dlq;
         attrs.MaxReceiveCount = document.getElementById('cqMaxRc').value || '3';
       }

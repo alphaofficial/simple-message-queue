@@ -29,19 +29,8 @@ test "md5_message_attributes_empty" {
     assert md5_of_message_attributes(empty) == ""
 }
 
-test "content_based_dedup_hash_is_order_independent" {
-    let a1: Map<str, MessageAttribute> = Map.new()
-    a1.insert("k2", MessageAttribute { data_type: "String", string_value: .Some("v2"), binary_value: .None })
-    a1.insert("k1", MessageAttribute { data_type: "String", string_value: .Some("v1"), binary_value: .None })
-
-    let a2: Map<str, MessageAttribute> = Map.new()
-    a2.insert("k1", MessageAttribute { data_type: "String", string_value: .Some("v1"), binary_value: .None })
-    a2.insert("k2", MessageAttribute { data_type: "String", string_value: .Some("v2"), binary_value: .None })
-
-    let d1 = content_based_dedup_id("payload", a1)
-    let d2 = content_based_dedup_id("payload", a2)
-    assert d1 == d2
-    assert d1.len() == 64u64
+test "content_based_dedup_id_is_sha256_of_body" {
+    assert content_based_dedup_id("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 }
 
 test "dedup_hash_respects_scope" {

@@ -1,5 +1,12 @@
 namespace smq_storage_sqlite;
 
+/// Column order decode_message_row expects. Queries append rowid at ROWID_COLUMN.
+/// UPDATE and DELETE reach an index only through `rowid = ?`, so writes look the rowid up first.
+priv const MESSAGE_COLUMNS: str = "id, queue_name, body, attributes, message_attributes, receipt_handle, receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms, delay_seconds, md5_of_body, md5_of_attributes, message_group_id, message_deduplication_id, sequence_number, deduplication_hash"
+priv const ROWID_COLUMN: u64 = 18u64
+priv const DELIVERY_PAGE_SIZE: u64 = 100u64
+priv const DEDUP_SWEEP_LIMIT: i64 = 10000
+
 priv fn map_err(e: bsqlite.Error) -> smq_core.StorageError {
     smq_core.StorageError.Backend { detail: bsqlite.error_text(e) }
 }
@@ -86,6 +93,23 @@ priv fn encode_msg_attrs(m: Map<str, smq_core.MessageAttribute>) -> str {
     b.to_str() ?? "{}"
 }
 
+priv fn has_column(mut db: bsqlite.Database, table: str, column: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let schema = db.query_params("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [p_text(table)])?
+    schema.get(0u64) is .Some(row) && val_str(row.vals[0].clone()).contains("${column} TEXT")
+}
+
+priv fn backfill_delivery_keys(mut db: bsqlite.Database) -> () needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut tx =>
+        let rows = tx.query("SELECT ${MESSAGE_COLUMNS}, rowid FROM messages")?
+        for i in 0u64..rows.len() {
+            if rows.get(i) is .Some(r) {
+                let key = smq_core.delivery_key(decode_message_row(r.clone()))
+                tx.exec_params("UPDATE messages SET delivery_key = ? WHERE rowid = ?", [p_text(key), r.vals[ROWID_COLUMN].clone()])?
+            }
+        }
+    }?
+}
+
 priv fn init_schema(mut db: bsqlite.Database) -> () needs { std.sys.Fs } fails { smq_core.StorageError } {
     db.set_busy_timeout(std.time.Duration { ns: 5000000000 })
     let stmts: Vec<str> = [
@@ -109,7 +133,8 @@ priv fn init_schema(mut db: bsqlite.Database) -> () needs { std.sys.Fs } fails {
             fifo_queue INTEGER NOT NULL DEFAULT 0,
             content_based_deduplication INTEGER NOT NULL DEFAULT 0,
             deduplication_scope TEXT NOT NULL DEFAULT 'queue',
-            fifo_throughput_limit TEXT NOT NULL DEFAULT 'perQueue'
+            fifo_throughput_limit TEXT NOT NULL DEFAULT 'perQueue',
+            tags TEXT NOT NULL DEFAULT '{}'
         )
         """,
         """
@@ -132,6 +157,7 @@ priv fn init_schema(mut db: bsqlite.Database) -> () needs { std.sys.Fs } fails {
             message_deduplication_id TEXT,
             sequence_number TEXT,
             deduplication_hash TEXT,
+            delivery_key TEXT NOT NULL DEFAULT '',
             FOREIGN KEY (queue_name) REFERENCES queues(name) ON DELETE CASCADE
         )
         """,
@@ -158,7 +184,7 @@ priv fn init_schema(mut db: bsqlite.Database) -> () needs { std.sys.Fs } fails {
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_msg_std_ready ON messages(queue_name, visible_at_ms, created_at_ms)",
-        "CREATE INDEX IF NOT EXISTS idx_msg_fifo_ready ON messages(queue_name, message_group_id, sequence_number)",
+        "DROP INDEX IF EXISTS idx_msg_fifo_ready",
         "CREATE INDEX IF NOT EXISTS idx_msg_receipt ON messages(queue_name, receipt_handle)",
         "CREATE INDEX IF NOT EXISTS idx_msg_dlq ON messages(queue_name, receive_count)",
         "CREATE INDEX IF NOT EXISTS idx_dedup_exp ON deduplication_log(expires_at_ms)",
@@ -171,6 +197,20 @@ priv fn init_schema(mut db: bsqlite.Database) -> () needs { std.sys.Fs } fails {
         } catch {
             e => fail map_err(e)
         }
+    }
+    // Databases created before a column existed gain it here
+    try {
+        if !has_column(mut db, "queues", "tags")? {
+            let _ = db.exec("ALTER TABLE queues ADD COLUMN tags TEXT NOT NULL DEFAULT '{}'")?
+        }
+        if !has_column(mut db, "messages", "delivery_key")? {
+            let _ = db.exec("ALTER TABLE messages ADD COLUMN delivery_key TEXT NOT NULL DEFAULT ''")?
+            backfill_delivery_keys(mut db)?
+        }
+        let _ = db.exec("CREATE INDEX IF NOT EXISTS idx_msg_delivery ON messages(queue_name, delivery_key)")?
+        let _ = db.exec("CREATE INDEX IF NOT EXISTS idx_msg_enqueued ON messages(queue_name, created_at_ms)")?
+    } catch {
+        e => fail map_err(e)
     }
 }
 
@@ -192,6 +232,7 @@ priv fn decode_queue_row(row: bsqlite.OutRow) -> smq_core.Queue {
         content_based_deduplication: val_bool(row.vals[13].clone()),
         deduplication_scope: val_str(row.vals[14].clone()),
         fifo_throughput_limit: val_str(row.vals[15].clone()),
+        tags: smq_protocol.decode_str_map_str(val_str(row.vals[16].clone())),
     }
 }
 
@@ -238,13 +279,9 @@ priv fn insert_one_message(
                     }
                 }
             }
-            db.exec_params(
-                "DELETE FROM deduplication_log WHERE queue_name = ? AND dedup_hash = ?",
-                [p_text(msg.queue_name), p_text(dh)],
-            )?
         }
         db.exec_params(
-            "INSERT INTO deduplication_log (queue_name, dedup_hash, message_id, sequence_number, expires_at_ms) VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO deduplication_log (queue_name, dedup_hash, message_id, sequence_number, expires_at_ms) VALUES (?, ?, ?, ?, ?)",
             [
                 p_text(msg.queue_name),
                 p_text(dh),
@@ -261,8 +298,8 @@ priv fn insert_one_message(
             id, queue_name, body, attributes, message_attributes, receipt_handle,
             receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
             delay_seconds, md5_of_body, md5_of_attributes,
-            message_group_id, message_deduplication_id, sequence_number, deduplication_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            message_group_id, message_deduplication_id, sequence_number, deduplication_hash, delivery_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             p_text(msg.id),
@@ -283,9 +320,114 @@ priv fn insert_one_message(
             p_opt_text(msg.message_deduplication_id.clone()),
             p_opt_text(msg.sequence_number.clone()),
             p_opt_text(msg.deduplication_hash.clone()),
+            p_text(smq_core.delivery_key(msg)),
         ],
     )?
     .Inserted
+}
+
+priv fn select_messages(mut tx: bsqlite.Database, filter: str, params: [bsqlite.OwnedVal]) -> bsqlite.RowSet needs { std.sys.Fs } fails { bsqlite.Error } {
+    tx.query_params("SELECT ${MESSAGE_COLUMNS}, rowid FROM messages WHERE ${filter}", params)?
+}
+
+priv fn delete_rows(mut tx: bsqlite.Database, table: str, rowids: bsqlite.RowSet) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    for i in 0u64..rowids.len() {
+        if rowids.get(i) is .Some(r) {
+            tx.exec_params("DELETE FROM ${table} WHERE rowid = ?", [r.vals[0].clone()])?
+        }
+    }
+    rowids.len()
+}
+
+priv fn delete_expired_messages(mut tx: bsqlite.Database, queue_name: str, cutoff_ms: i64, limit: i64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let expired = tx.query_params(
+        "SELECT rowid FROM messages WHERE queue_name = ? AND created_at_ms <= ? LIMIT ?",
+        [p_text(queue_name), p_int(cutoff_ms), p_int(limit)],
+    )?
+    delete_rows(mut tx, "messages", expired)?
+}
+
+priv fn queue_exists(mut tx: bsqlite.Database, queue_name: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    tx.query_params("SELECT 1 FROM queues WHERE name = ?", [p_text(queue_name)])?.len() > 0u64
+}
+
+/// Moves visible messages that used up their receives to the DLQ.
+priv fn dead_letter_exhausted(
+    mut tx: bsqlite.Database,
+    queue_name: str,
+    dlq_name: str,
+    max_receive_count: u32,
+    now_ms: i64,
+    limit: i64,
+) -> u64 needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error } {
+    let rows = select_messages(
+        mut tx,
+        "queue_name = ? AND receive_count >= ? AND visible_at_ms <= ? LIMIT ?",
+        [p_text(queue_name), p_int(max_receive_count.to_i64()), p_int(now_ms), p_int(limit)],
+    )?
+    for i in 0u64..rows.len() {
+        if rows.get(i) is .Some(r) {
+            let msg = decode_message_row(r.clone())
+            tx.exec_params("DELETE FROM messages WHERE rowid = ?", [r.vals[ROWID_COLUMN].clone()])?
+            smq_core.move_to_dead_letter_queue(mut msg, dlq_name, new_uuid(), now_ms)
+            insert_one_message(mut tx, msg, 0)?
+        }
+    }
+    rows.len()
+}
+
+/// Groups with a message in flight; FIFO delivery skips them.
+priv fn find_locked_groups(mut tx: bsqlite.Database, queue_name: str, now_ms: i64) -> Set<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = tx.query_params(
+        "SELECT message_group_id FROM messages WHERE queue_name = ? AND visible_at_ms > ? AND available_at_ms <= ?",
+        [p_text(queue_name), p_int(now_ms), p_int(now_ms)],
+    )?
+    let groups: Set<str> = Set.new()
+    for i in 0u64..rows.len() {
+        if rows.get(i) is .Some(r) {
+            groups.insert(val_str(r.vals[0].clone()))
+        }
+    }
+    groups
+}
+
+/// Walks the delivery index in pages and returns the rowids to deliver, oldest first.
+priv fn find_deliverable_rowids(mut tx: bsqlite.Database, req: smq_core.ReceiveQuery) -> Vec<bsqlite.OwnedVal> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let locked_groups: Set<str> = if req.is_fifo { find_locked_groups(mut tx, req.queue_name, req.now_ms)? } else { Set.new() }
+    let found: Vec<bsqlite.OwnedVal> = []
+    let after = ""
+    while true {
+        let page = tx.query_params(
+            "SELECT rowid, delivery_key, visible_at_ms, message_group_id FROM messages WHERE queue_name = ? AND delivery_key > ? ORDER BY delivery_key LIMIT ${DELIVERY_PAGE_SIZE}",
+            [p_text(req.queue_name), p_text(after)],
+        )?
+        for i in 0u64..page.len() {
+            let .Some(r) = page.get(i) else { continue }
+            after = val_str(r.vals[1].clone())
+            let is_blocked = req.is_fifo && locked_groups.contains(val_str(r.vals[3].clone()))
+            if val_i64(r.vals[2].clone()) > req.now_ms || is_blocked {
+                continue
+            }
+            found.push(r.vals[0].clone())
+            if found.len() == req.max_messages.to_u64() {
+                return found
+            }
+        }
+        if page.len() < DELIVERY_PAGE_SIZE {
+            break
+        }
+    }
+    found
+}
+
+priv fn delete_by_receipt(mut tx: bsqlite.Database, queue_name: str, receipt_handle: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rowids = tx.query_params("SELECT rowid FROM messages WHERE queue_name = ? AND receipt_handle = ?", [p_text(queue_name), p_text(receipt_handle)])?
+    delete_rows(mut tx, "messages", rowids)? > 0u64
+}
+
+priv fn count_messages(mut db: bsqlite.Database, filter: str, params: [bsqlite.OwnedVal]) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT COUNT(*) FROM messages WHERE ${filter}", params)?
+    if rows.get(0u64) is .Some(r) { val_i64(r.vals[0].clone()).to_u64() } else { 0u64 }
 }
 
 priv fn open_sqlite_shared(path: str) -> std.sync.Shared<std.sync.Mutex<bsqlite.Database>> needs { std.sys.Fs } fails { smq_core.StorageError } {
@@ -320,8 +462,8 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                         name, url, attributes, visibility_timeout_seconds, message_retention_period,
                         max_receive_count, delay_seconds, receive_message_wait_time_seconds,
                         dead_letter_queue_name, redrive_policy, created_at_ms, last_modified_at_ms,
-                        fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit, tags
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         p_text(queue.name),
@@ -340,6 +482,7 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                         p_bool(queue.content_based_deduplication),
                         p_text(queue.deduplication_scope),
                         p_text(queue.fifo_throughput_limit),
+                        p_text(encode_attrs(queue.tags)),
                     ],
                 )?
                 ()
@@ -384,7 +527,7 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                     SELECT name, url, attributes, visibility_timeout_seconds, message_retention_period,
                            max_receive_count, delay_seconds, receive_message_wait_time_seconds,
                            dead_letter_queue_name, redrive_policy, created_at_ms, last_modified_at_ms,
-                           fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit
+                           fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit, tags
                     FROM queues WHERE name = ?
                     """,
                     [p_text(queue_name)],
@@ -412,7 +555,7 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                         SELECT name, url, attributes, visibility_timeout_seconds, message_retention_period,
                                max_receive_count, delay_seconds, receive_message_wait_time_seconds,
                                dead_letter_queue_name, redrive_policy, created_at_ms, last_modified_at_ms,
-                               fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit
+                               fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit, tags
                         FROM queues ORDER BY name ASC
                         """
                     )?
@@ -422,10 +565,10 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                         SELECT name, url, attributes, visibility_timeout_seconds, message_retention_period,
                                max_receive_count, delay_seconds, receive_message_wait_time_seconds,
                                dead_letter_queue_name, redrive_policy, created_at_ms, last_modified_at_ms,
-                               fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit
-                        FROM queues WHERE name LIKE ? ORDER BY name ASC
+                               fifo_queue, content_based_deduplication, deduplication_scope, fifo_throughput_limit, tags
+                        FROM queues WHERE substr(name, 1, length(?1)) = ?1 ORDER BY name ASC
                         """,
-                        [p_text("${prefix}%")],
+                        [p_text(prefix)],
                     )?
                 }
             } catch {
@@ -443,14 +586,14 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
 
     fn update_queue_attributes(queue: smq_core.Queue) -> () fails { smq_core.StorageError } {
         std.sync.Shared.with_mutex(db_shared) { mut db =>
-            try {
+            let updated = try {
                 db.exec_params(
                     """
                     UPDATE queues SET
                         attributes = ?, visibility_timeout_seconds = ?, message_retention_period = ?,
                         max_receive_count = ?, delay_seconds = ?, receive_message_wait_time_seconds = ?,
                         dead_letter_queue_name = ?, redrive_policy = ?, last_modified_at_ms = ?,
-                        content_based_deduplication = ?, deduplication_scope = ?, fifo_throughput_limit = ?
+                        content_based_deduplication = ?, deduplication_scope = ?, fifo_throughput_limit = ?, tags = ?
                     WHERE name = ?
                     """,
                     [
@@ -466,40 +609,28 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                         p_bool(queue.content_based_deduplication),
                         p_text(queue.deduplication_scope),
                         p_text(queue.fifo_throughput_limit),
+                        p_text(encode_attrs(queue.tags)),
                         p_text(queue.name),
                     ],
                 )?
-                ()
             } catch {
                 e => fail map_err(e)
+            }
+            if updated == 0 {
+                fail .QueueDoesNotExist { name: queue.name.clone() }
             }
         }
     }
 
     fn get_queue_stats(queue_name: str, now_ms: i64) -> smq_core.QueueStats fails { smq_core.StorageError } {
         std.sync.Shared.with_mutex(db_shared) { mut db =>
-            let rs = try {
-                db.query_params(
-                    """
-                    SELECT
-                        COALESCE(SUM(CASE WHEN available_at_ms <= ? AND visible_at_ms <= ? THEN 1 ELSE 0 END), 0),
-                        COALESCE(SUM(CASE WHEN available_at_ms <= ? AND visible_at_ms > ? THEN 1 ELSE 0 END), 0),
-                        COALESCE(SUM(CASE WHEN available_at_ms > ? THEN 1 ELSE 0 END), 0)
-                    FROM messages WHERE queue_name = ?
-                    """,
-                    [p_int(now_ms), p_int(now_ms), p_int(now_ms), p_int(now_ms), p_int(now_ms), p_text(queue_name)],
-                )?
+            try {
+                let total = count_messages(mut db, "queue_name = ?", [p_text(queue_name)])?
+                let hidden = count_messages(mut db, "queue_name = ? AND visible_at_ms > ?", [p_text(queue_name), p_int(now_ms)])?
+                let delayed = count_messages(mut db, "queue_name = ? AND visible_at_ms > ? AND available_at_ms > ?", [p_text(queue_name), p_int(now_ms), p_int(now_ms)])?
+                smq_core.QueueStats { available: total - hidden, in_flight: hidden - delayed, delayed }
             } catch {
                 e => fail map_err(e)
-            }
-            if rs.get(0u64) is .Some(r) {
-                smq_core.QueueStats {
-                    available: val_i64(r.vals[0].clone()).to_u64(),
-                    in_flight: val_i64(r.vals[1].clone()).to_u64(),
-                    delayed: val_i64(r.vals[2].clone()).to_u64(),
-                }
-            } else {
-                smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
             }
         }
     }
@@ -511,7 +642,12 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                     insert_one_message(mut tx, msg.clone(), dedup_window_ms)?
                 }?
             } catch {
-                e => fail map_err(e)
+                e => {
+                    if db.last_constraint_kind() is .Some(kind) && kind is .ForeignKey {
+                        fail .QueueDoesNotExist { name: msg.queue_name.clone() }
+                    }
+                    fail map_err(e)
+                }
             }
         }
     }
@@ -527,7 +663,12 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                     outcomes
                 }?
             } catch {
-                e => fail map_err(e)
+                e => {
+                    if db.last_constraint_kind() is .Some(kind) && kind is .ForeignKey {
+                        fail .QueueDoesNotExist { name: msgs[0].queue_name.clone() }
+                    }
+                    fail map_err(e)
+                }
             }
         }
     }
@@ -536,129 +677,34 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
         std.sync.Shared.with_mutex(db_shared) { mut db =>
             try {
                 db.transaction_immediate { mut tx =>
-                    // 1. Move messages exceeding max_receive_count to DLQ atomically
-                    if req.max_receive_count > 0u32 {
-                        if req.dlq_name is .Some(dlq) && !dlq.is_empty() {
-                            let dlq_exists = tx.query_params("SELECT 1 FROM queues WHERE name = ?", [p_text(dlq)])?
-                            if dlq_exists.len() > 0u64 {
-                                let dlq_rows = tx.query_params(
-                                    """
-                                    SELECT id, queue_name, body, attributes, message_attributes, receipt_handle,
-                                           receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
-                                           delay_seconds, md5_of_body, md5_of_attributes,
-                                           message_group_id, message_deduplication_id, sequence_number, deduplication_hash
-                                    FROM messages
-                                    WHERE queue_name = ? AND visible_at_ms <= ? AND receive_count >= ?
-                                    """,
-                                    [p_text(req.queue_name), p_int(req.now_ms), p_int(req.max_receive_count.to_i64())],
-                                )?
-                                for i in 0u64..dlq_rows.len() {
-                                    if dlq_rows.get(i) is .Some(r) {
-                                        let m = decode_message_row(r.clone())
-                                        tx.exec_params("DELETE FROM messages WHERE id = ?", [p_text(m.id)])?
-                                        m.id = new_uuid()
-                                        m.queue_name = dlq.clone()
-                                        m.receipt_handle = new_uuid()
-                                        m.receive_count = 0u32
-                                        m.max_receive_count = 0u32
-                                        m.visible_at_ms = req.now_ms
-                                        m.available_at_ms = req.now_ms
-                                        m.deduplication_hash = .None
-                                        insert_one_message(mut tx, m, 0)?
-                                    }
-                                }
-                            }
-                        }
+                    if req.retention_period_ms > 0i64 {
+                        let cutoff = smq_core.expiration_cutoff_ms(req.now_ms, req.retention_period_ms)
+                        delete_expired_messages(mut tx, req.queue_name, cutoff, -1)?
+                    }
+                    let dlq_name = req.dlq_name.clone() ?? ""
+                    if req.max_receive_count > 0u32 && !dlq_name.is_empty() && queue_exists(mut tx, dlq_name)? {
+                        dead_letter_exhausted(mut tx, req.queue_name, dlq_name, req.max_receive_count, req.now_ms, -1)?
                     }
 
-                    // 2. Select available messages (with FIFO group head-of-line lock)
-                    let locked_groups: Set<str> = Set.new()
-                    if req.is_fifo {
-                        let lg_rows = tx.query_params(
-                            "SELECT message_group_id FROM messages WHERE queue_name = ? AND available_at_ms <= ? AND visible_at_ms > ? AND message_group_id IS NOT NULL",
-                            [p_text(req.queue_name), p_int(req.now_ms), p_int(req.now_ms)],
-                        )?
-                        for i in 0u64..lg_rows.len() {
-                            if lg_rows.get(i) is .Some(r) {
-                                if val_opt_str(r.vals[0].clone()) is .Some(gid) {
-                                    locked_groups.insert(gid)
-                                }
-                            }
+                    let received: Vec<smq_core.Message> = []
+                    let rowids = find_deliverable_rowids(mut tx, req)?
+                    for i in 0u64..rowids.len() {
+                        let rows = select_messages(mut tx, "rowid = ?", [rowids[i].clone()])?
+                        let .Some(r) = rows.get(0u64) else { continue }
+                        let msg = decode_message_row(r.clone())
+                        if msg.receive_count == 0u32 {
+                            msg.attributes.insert("ApproximateFirstReceiveTimestamp", "${req.now_ms}")
                         }
-                    }
-
-                    let sql = if req.is_fifo {
-                        """
-                        SELECT id, queue_name, body, attributes, message_attributes, receipt_handle,
-                               receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
-                               delay_seconds, md5_of_body, md5_of_attributes,
-                               message_group_id, message_deduplication_id, sequence_number, deduplication_hash
-                        FROM messages
-                        WHERE queue_name = ? AND visible_at_ms <= ?
-                          AND (? = 0 OR receive_count < ?)
-                        ORDER BY message_group_id ASC, sequence_number ASC
-                        """
-                    } else {
-                        """
-                        SELECT id, queue_name, body, attributes, message_attributes, receipt_handle,
-                               receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
-                               delay_seconds, md5_of_body, md5_of_attributes,
-                               message_group_id, message_deduplication_id, sequence_number, deduplication_hash
-                        FROM messages
-                        WHERE queue_name = ? AND visible_at_ms <= ?
-                          AND (? = 0 OR receive_count < ?)
-                        ORDER BY created_at_ms ASC
-                        LIMIT ?
-                        """
-                    }
-
-                    let rs = if req.is_fifo {
-                        tx.query_params(
-                            sql,
-                            [
-                                p_text(req.queue_name),
-                                p_int(req.now_ms),
-                                p_int(req.max_receive_count.to_i64()),
-                                p_int(req.max_receive_count.to_i64()),
-                            ],
+                        msg.receive_count += 1u32
+                        msg.receipt_handle = new_uuid()
+                        msg.visible_at_ms = req.now_ms + req.visibility_timeout_ms
+                        tx.exec_params(
+                            "UPDATE messages SET receive_count = ?, receipt_handle = ?, visible_at_ms = ?, attributes = ? WHERE rowid = ?",
+                            [p_int(msg.receive_count.to_i64()), p_text(msg.receipt_handle), p_int(msg.visible_at_ms), p_text(encode_attrs(msg.attributes)), rowids[i].clone()],
                         )?
-                    } else {
-                        tx.query_params(
-                            sql,
-                            [
-                                p_text(req.queue_name),
-                                p_int(req.now_ms),
-                                p_int(req.max_receive_count.to_i64()),
-                                p_int(req.max_receive_count.to_i64()),
-                                p_int(req.max_messages.to_i64()),
-                            ],
-                        )?
+                        received.push(move msg)
                     }
-                    let out: Vec<smq_core.Message> = []
-                    let new_vis = req.now_ms + req.visibility_timeout_ms
-                    let max_u64 = req.max_messages.to_u64()
-                    for i in 0u64..rs.len() {
-                        if out.len() >= max_u64 {
-                            break
-                        }
-                        if rs.get(i) is .Some(r) {
-                            let m = decode_message_row(r.clone())
-                            if req.is_fifo {
-                                if m.message_group_id is .Some(gid) && locked_groups.contains(gid) {
-                                    continue
-                                }
-                            }
-                            m.receive_count += 1u32
-                            m.receipt_handle = new_uuid()
-                            m.visible_at_ms = new_vis
-                            tx.exec_params(
-                                "UPDATE messages SET receive_count = ?, receipt_handle = ?, visible_at_ms = ? WHERE id = ?",
-                                [p_int(m.receive_count.to_i64()), p_text(m.receipt_handle), p_int(new_vis), p_text(m.id)],
-                            )?
-                            out.push(move m)
-                        }
-                    }
-                    out
+                    received
                 }?
             } catch {
                 e => fail map_err(e)
@@ -668,15 +714,12 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
 
     fn delete_message(queue_name: str, receipt_handle: str) -> () fails { smq_core.StorageError } {
         std.sync.Shared.with_mutex(db_shared) { mut db =>
-            let n = try {
-                db.exec_params(
-                    "DELETE FROM messages WHERE queue_name = ? AND receipt_handle = ?",
-                    [p_text(queue_name), p_text(receipt_handle)],
-                )?
+            let deleted = try {
+                db.transaction_immediate { mut tx => delete_by_receipt(mut tx, queue_name, receipt_handle)? }?
             } catch {
                 e => fail map_err(e)
             }
-            if n == 0 {
+            if !deleted {
                 fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
             }
         }
@@ -688,11 +731,7 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                 db.transaction_immediate { mut tx =>
                     let deleted: Vec<str> = []
                     for i in 0u64..handles.len() {
-                        let n = tx.exec_params(
-                            "DELETE FROM messages WHERE queue_name = ? AND receipt_handle = ?",
-                            [p_text(queue_name), p_text(handles[i])],
-                        )?
-                        if n > 0 {
+                        if delete_by_receipt(mut tx, queue_name, handles[i])? {
                             deleted.push(handles[i].clone())
                         }
                     }
@@ -704,41 +743,29 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
         }
     }
 
-    fn change_visibility(queue_name: str, receipt_handle: str, new_visible_at_ms: i64) -> () fails { smq_core.StorageError } {
+    fn change_visibility(queue_name: str, receipt_handle: str, new_visible_at_ms: i64, now_ms: i64) -> () fails { smq_core.StorageError } {
         std.sync.Shared.with_mutex(db_shared) { mut db =>
-            let n = try {
-                db.exec_params(
-                    "UPDATE messages SET visible_at_ms = ? WHERE queue_name = ? AND receipt_handle = ?",
-                    [p_int(new_visible_at_ms), p_text(queue_name), p_text(receipt_handle)],
-                )?
-            } catch {
-                e => fail map_err(e)
-            }
-            if n == 0 {
-                fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
-            }
-        }
-    }
-
-    fn change_visibility_batch(queue_name: str, entries: Vec<smq_core.VisibilityUpdate>) -> Vec<str> fails { smq_core.StorageError } {
-        std.sync.Shared.with_mutex(db_shared) { mut db =>
-            try {
+            let visible_at_ms: Option<i64> = try {
                 db.transaction_immediate { mut tx =>
-                    let updated: Vec<str> = []
-                    for i in 0u64..entries.len() {
-                        let e = entries[i]
-                        let n = tx.exec_params(
-                            "UPDATE messages SET visible_at_ms = ? WHERE queue_name = ? AND receipt_handle = ?",
-                            [p_int(e.new_visible_at_ms), p_text(queue_name), p_text(e.receipt_handle)],
-                        )?
-                        if n > 0 {
-                            updated.push(e.receipt_handle.clone())
+                    let rows = tx.query_params("SELECT rowid, visible_at_ms FROM messages WHERE queue_name = ? AND receipt_handle = ?", [p_text(queue_name), p_text(receipt_handle)])?
+                    if rows.get(0u64) is .Some(r) {
+                        let current = val_i64(r.vals[1].clone())
+                        if current > now_ms {
+                            tx.exec_params("UPDATE messages SET visible_at_ms = ? WHERE rowid = ?", [p_int(new_visible_at_ms), r.vals[0].clone()])?
                         }
+                        .Some(current)
+                    } else {
+                        .None
                     }
-                    updated
                 }?
             } catch {
                 e => fail map_err(e)
+            }
+            let .Some(current) = visible_at_ms else {
+                fail .ReceiptHandleInvalid { handle: receipt_handle.clone() }
+            }
+            if current <= now_ms {
+                fail .MessageNotInFlight { handle: receipt_handle.clone() }
             }
         }
     }
@@ -747,40 +774,25 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
         std.sync.Shared.with_mutex(db_shared) { mut db =>
             try {
                 db.transaction_immediate { mut tx =>
-                    let rs = tx.query_params(
+                    let sources = tx.query(
                         """
-                        SELECT m.id, m.queue_name, m.body, m.attributes, m.message_attributes, m.receipt_handle,
-                               m.receive_count, m.max_receive_count, m.created_at_ms, m.available_at_ms, m.visible_at_ms,
-                               m.delay_seconds, m.md5_of_body, m.md5_of_attributes,
-                               m.message_group_id, m.message_deduplication_id, m.sequence_number, m.deduplication_hash,
-                               q.dead_letter_queue_name
-                        FROM messages m
-                        JOIN queues q ON q.name = m.queue_name
+                        SELECT q.name, q.dead_letter_queue_name, q.max_receive_count
+                        FROM queues q
+                        JOIN queues dlq ON dlq.name = q.dead_letter_queue_name
                         WHERE q.max_receive_count > 0
-                          AND q.dead_letter_queue_name IS NOT NULL
-                          AND q.dead_letter_queue_name != ''
-                          AND m.receive_count >= q.max_receive_count
-                          AND m.visible_at_ms <= ?
-                        LIMIT ?
-                        """,
-                        [p_int(now_ms), p_int(limit.to_i64())],
+                        """
                     )?
                     let moved = 0u64
-                    for i in 0u64..rs.len() {
-                        if rs.get(i) is .Some(r) {
-                            let dlq_name = val_str(r.vals[18].clone())
-                            let m = decode_message_row(r.clone())
-                            tx.exec_params("DELETE FROM messages WHERE id = ?", [p_text(m.id)])?
-                            m.id = new_uuid()
-                            m.queue_name = dlq_name
-                            m.receipt_handle = new_uuid()
-                            m.receive_count = 0u32
-                            m.max_receive_count = 0u32
-                            m.visible_at_ms = now_ms
-                            m.available_at_ms = now_ms
-                            m.deduplication_hash = .None
-                            insert_one_message(mut tx, m, 0)?
-                            moved += 1u64
+                    for i in 0u64..sources.len() {
+                        if sources.get(i) is .Some(r) && moved < limit.to_u64() {
+                            moved += dead_letter_exhausted(
+                                mut tx,
+                                val_str(r.vals[0].clone()),
+                                val_str(r.vals[1].clone()),
+                                val_i64(r.vals[2].clone()).to_u32(),
+                                now_ms,
+                                limit.to_i64() - moved.to_i64(),
+                            )?
                         }
                     }
                     moved
@@ -794,19 +806,19 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
     fn sweep_expired(now_ms: i64, limit: u32) -> u64 fails { smq_core.StorageError } {
         std.sync.Shared.with_mutex(db_shared) { mut db =>
             try {
-                let d1 = db.exec_params("DELETE FROM deduplication_log WHERE expires_at_ms <= ?", [p_int(now_ms)])?
-                let d2 = db.exec_params(
-                    """
-                    DELETE FROM messages WHERE id IN (
-                        SELECT m.id FROM messages m
-                        JOIN queues q ON q.name = m.queue_name
-                        WHERE m.created_at_ms + (q.message_retention_period * 1000) <= ?
-                        LIMIT ?
-                    )
-                    """,
-                    [p_int(now_ms), p_int(limit.to_i64())],
-                )?
-                (d1 + d2).to_u64()
+                db.transaction_immediate { mut tx =>
+                    let stale_dedup = tx.query_params("SELECT rowid FROM deduplication_log WHERE expires_at_ms <= ? LIMIT ?", [p_int(now_ms), p_int(DEDUP_SWEEP_LIMIT)])?
+                    delete_rows(mut tx, "deduplication_log", stale_dedup)?
+                    let queues = tx.query("SELECT name, message_retention_period FROM queues WHERE message_retention_period > 0")?
+                    let removed = 0u64
+                    for i in 0u64..queues.len() {
+                        if queues.get(i) is .Some(r) && removed < limit.to_u64() {
+                            let cutoff = smq_core.expiration_cutoff_ms(now_ms, val_i64(r.vals[1].clone()) * 1000)
+                            removed += delete_expired_messages(mut tx, val_str(r.vals[0].clone()), cutoff, limit.to_i64() - removed.to_i64())?
+                        }
+                    }
+                    removed
+                }?
             } catch {
                 e => fail map_err(e)
             }
@@ -819,27 +831,11 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                 db.transaction_immediate { mut tx =>
                     let moved = 0u64
                     for i in 0u64..message_ids.len() {
-                        let rs = tx.query_params(
-                            """
-                            SELECT id, queue_name, body, attributes, message_attributes, receipt_handle,
-                                   receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
-                                   delay_seconds, md5_of_body, md5_of_attributes,
-                                   message_group_id, message_deduplication_id, sequence_number, deduplication_hash
-                            FROM messages WHERE id = ? AND queue_name = ?
-                            """,
-                            [p_text(message_ids[i]), p_text(dlq_name)],
-                        )?
+                        let rs = select_messages(mut tx, "id = ? AND queue_name = ?", [p_text(message_ids[i]), p_text(dlq_name)])?
                         if rs.get(0u64) is .Some(r) {
                             let m = decode_message_row(r.clone())
-                            tx.exec_params("DELETE FROM messages WHERE id = ?", [p_text(m.id)])?
-                            m.id = new_uuid()
-                            m.queue_name = source_queue.clone()
-                            m.receipt_handle = new_uuid()
-                            m.receive_count = 0u32
-                            m.created_at_ms = now_ms
-                            m.available_at_ms = now_ms
-                            m.visible_at_ms = now_ms
-                            m.deduplication_hash = .None
+                            tx.exec_params("DELETE FROM messages WHERE rowid = ?", [r.vals[ROWID_COLUMN].clone()])?
+                            smq_core.move_to_redrive_destination(mut m, source_queue, new_uuid(), new_uuid(), now_ms)
                             insert_one_message(mut tx, m, 0)?
                             moved += 1u64
                         }
@@ -847,7 +843,12 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                     moved
                 }?
             } catch {
-                e => fail map_err(e)
+                e => {
+                    if db.last_constraint_kind() is .Some(kind) && kind is .ForeignKey {
+                        fail .QueueDoesNotExist { name: source_queue.clone() }
+                    }
+                    fail map_err(e)
+                }
             }
         }
     }
@@ -855,7 +856,7 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
     fn get_source_queue_for_dlq(dlq_name: str) -> str fails { smq_core.StorageError } {
         std.sync.Shared.with_mutex(db_shared) { mut db =>
             let rs = try {
-                db.query_params("SELECT name FROM queues WHERE dead_letter_queue_name = ? LIMIT 1", [p_text(dlq_name)])?
+                db.query_params("SELECT name FROM queues WHERE dead_letter_queue_name = ? ORDER BY name ASC LIMIT 1", [p_text(dlq_name)])?
             } catch {
                 e => fail map_err(e)
             }
@@ -876,7 +877,7 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                            receive_count, max_receive_count, created_at_ms, available_at_ms, visible_at_ms,
                            delay_seconds, md5_of_body, md5_of_attributes,
                            message_group_id, message_deduplication_id, sequence_number, deduplication_hash
-                    FROM messages WHERE queue_name = ? ORDER BY created_at_ms DESC LIMIT ?
+                    FROM messages WHERE queue_name = ? ORDER BY created_at_ms DESC, COALESCE(sequence_number, '') DESC, id DESC LIMIT ?
                     """,
                     [p_text(queue_name), p_int(limit.to_i64())],
                 )?
@@ -924,7 +925,12 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
                 )?
                 ()
             } catch {
-                e => fail map_err(e)
+                e => {
+                    if db.last_constraint_kind() is .Some(_) {
+                        fail .AccessKeyAlreadyExists { access_key_id: key.access_key_id.clone() }
+                    }
+                    fail map_err(e)
+                }
             }
         }
     }
@@ -958,7 +964,7 @@ pub layer SqliteStorage(path: str): smq_core.SmqStorage needs { std.sys.Fs, std.
     fn list_access_keys() -> Vec<smq_core.AccessKey> fails { smq_core.StorageError } {
         std.sync.Shared.with_mutex(db_shared) { mut db =>
             let rs = try {
-                db.query("SELECT access_key_id, secret_access_key, name, description, active, created_at_ms, last_used_at_ms FROM access_keys ORDER BY created_at_ms DESC")?
+                db.query("SELECT access_key_id, secret_access_key, name, description, active, created_at_ms, last_used_at_ms FROM access_keys ORDER BY created_at_ms DESC, access_key_id ASC")?
             } catch {
                 e => fail map_err(e)
             }

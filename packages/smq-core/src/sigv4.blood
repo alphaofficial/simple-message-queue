@@ -84,7 +84,7 @@ pub fn extract_aws_signature(auth_header: str, amz_date: str) -> SigV4Data fails
     }
 }
 
-priv fn ascii_lower(s: str) -> str {
+pub fn ascii_lower(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let bs = std.bytes.of_str(s)
     for i in 0u64..bs.len() {
@@ -170,11 +170,7 @@ pub fn calculate_sigv4_signature(
     }
     let canonical_headers = hdr_buf.to_str() ?? ""
 
-    let payload_hash = if headers_lower.get_cloned("x-amz-content-sha256") is .Some(preset) && !preset.is_empty() {
-        preset
-    } else {
-        std.enc.hex_32(std.crypto.sha256(body))
-    }
+    let payload_hash = std.enc.hex_32(std.crypto.sha256(body))
 
     let canon = std.bytes.Bytes.with_capacity(512u64)
     canon.push_str(method)
@@ -229,4 +225,28 @@ pub fn verify_aws_signature(
         sig,
     )
     constant_time_eq(std.bytes.of_str(sig.signature), std.bytes.of_str(expected))
+}
+
+priv fn parse_amz_date_ms(timestamp: str) -> i64 fails { std.Malformed } {
+    if timestamp.len() != 16u64 || !timestamp.is_char_boundary(4u64) || !timestamp.is_char_boundary(6u64) || !timestamp.is_char_boundary(8u64) || !timestamp.is_char_boundary(11u64) || !timestamp.is_char_boundary(13u64) {
+        fail std.Malformed { at: 0u64 }
+    }
+    let date = "${timestamp[0..4]}-${timestamp[4..6]}-${timestamp[6..8]}"
+    let time = "${timestamp[8..11]}:${timestamp[11..13]}:${timestamp[13..16]}"
+    std.time.parse_rfc3339("${date}${time}")?.ns / 1000000
+}
+
+/// Rejects requests signed more than SIGNATURE_MAX_SKEW_MS away from the server clock.
+pub fn validate_signature_time(timestamp: str, now_ms: i64) -> () fails { SqsError } {
+    let signed_at_ms = try {
+        parse_amz_date_ms(timestamp)?
+    } catch {
+        std.Malformed { .. } => fail sqs_forbidden("IncompleteSignature", "X-Amz-Date must be in the format YYYYMMDD'T'HHMMSS'Z'")
+    }
+    if signed_at_ms < now_ms - SIGNATURE_MAX_SKEW_MS {
+        fail sqs_forbidden("SignatureDoesNotMatch", "Signature expired: ${timestamp} is more than 15 minutes behind the server clock")
+    }
+    if signed_at_ms > now_ms + SIGNATURE_MAX_SKEW_MS {
+        fail sqs_forbidden("SignatureDoesNotMatch", "Signature not yet current: ${timestamp} is more than 15 minutes ahead of the server clock")
+    }
 }

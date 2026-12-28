@@ -99,6 +99,35 @@ pub fn json_error(status: u16, msg: str) -> http.Response {
     json_response(status, out.to_str() ?? "{\"error\":\"internal\"}")
 }
 
+pub fn handle_metrics(started_ms: i64, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let queues = try {
+        smq_core.SmqStorage.list_queues("")?
+    } catch {
+        _ => return http.Response.text(503u16, "# storage unavailable\n").with_content_type("text/plain; version=0.0.4; charset=utf-8")
+    }
+    let uptime_s = if now_ms > started_ms { ((now_ms - started_ms) / 1000).to_u64() } else { 0u64 }
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("# HELP smq_up Whether Simple Message Queue storage is healthy (1=up).\n# TYPE smq_up gauge\nsmq_up 1\n")
+    out.push_str("# HELP smq_uptime_seconds Process uptime in seconds.\n# TYPE smq_uptime_seconds gauge\nsmq_uptime_seconds ${uptime_s}\n")
+    out.push_str("# HELP smq_queues_total Total number of queues.\n# TYPE smq_queues_total gauge\nsmq_queues_total ${queues.len()}\n")
+    out.push_str("# HELP smq_messages_available Available messages per queue.\n# TYPE smq_messages_available gauge\n")
+    out.push_str("# HELP smq_messages_in_flight In-flight messages per queue.\n# TYPE smq_messages_in_flight gauge\n")
+    out.push_str("# HELP smq_messages_delayed Delayed messages per queue.\n# TYPE smq_messages_delayed gauge\n")
+    for i in 0u64..queues.len() {
+        let q = queues[i]
+        let stats = try {
+            smq_core.SmqStorage.get_queue_stats(q.name, now_ms)?
+        } catch {
+            _ => smq_core.QueueStats { available: 0u64, in_flight: 0u64, delayed: 0u64 }
+        }
+        out.push_str("smq_messages_available{queue=\"${q.name}\"} ${stats.available}\n")
+        out.push_str("smq_messages_in_flight{queue=\"${q.name}\"} ${stats.in_flight}\n")
+        out.push_str("smq_messages_delayed{queue=\"${q.name}\"} ${stats.delayed}\n")
+    }
+    http.Response.text(200u16, out.to_str() ?? "smq_up 1\n")
+        .with_content_type("text/plain; version=0.0.4; charset=utf-8")
+}
+
 pub fn handle_health() -> http.Response needs { smq_core.SmqStorage } {
     let ok = try {
         let _ = smq_core.SmqStorage.list_queues("")?
@@ -334,7 +363,7 @@ pub fn handle_api_create_queue(req: http.Request, engine: smq_engine.SmqEngine) 
         std.json.Bad { .. } => Map.new()
     }
     let res = try {
-        smq_engine.execute(engine, .CreateQueue { name: qname, attributes: attrs })?
+        smq_engine.execute(engine, .CreateQueue { name: qname, attributes: attrs, tags: Map.new() })?
     } catch {
         e => return json_error(e.status, e.message)
     }
@@ -540,7 +569,7 @@ pub fn handle_api_queue_attributes(qname: str, now_ms: i64) -> http.Response nee
     out.push_str(",\"url\":")
     std.json.push_str(mut out, q.url)
     out.push_str(",\"arn\":")
-    std.json.push_str(mut out, "arn:aws:sqs:us-east-1:123456789012:${q.name}")
+    std.json.push_str(mut out, smq_core.queue_arn(q.name))
     out.push_str(",\"fifoQueue\":")
     out.push_str(if q.fifo_queue { "true" } else { "false" })
     out.push_str(",\"contentBasedDeduplication\":")
@@ -604,12 +633,7 @@ pub fn handle_api_purge_queue(qname: str, engine: smq_engine.SmqEngine) -> http.
 pub fn handle_api_redrive(dlq_name: str, req: http.Request, engine: smq_engine.SmqEngine, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
     let c = std.json.Cursor.new(req.body_bytes())
     let msg_id = try { c.str_or("messageId", "")? } catch { std.json.Bad { .. } => return json_error(400u16, "Invalid JSON") }
-    let src = try { smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name)? } catch { _ => return json_error(404u16, "No source queue found for DLQ") }
-    let moved = try { smq_core.SmqStorage.redrive_messages(dlq_name, [msg_id], src.clone(), now_ms)? } catch { _ => return json_error(500u16, "Failed to redrive message") }
-    if moved > 0u64 {
-        engine.wait_hub.notify(src)
-    }
-    json_response(200u16, "{\"success\":true,\"moved\":${moved}}")
+    redrive_selected(dlq_name, [msg_id], engine, now_ms)
 }
 
 pub fn handle_api_redrive_batch(dlq_name: str, req: http.Request, engine: smq_engine.SmqEngine, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
@@ -623,12 +647,7 @@ pub fn handle_api_redrive_batch(dlq_name: str, req: http.Request, engine: smq_en
     } catch {
         std.json.Bad { .. } => return json_error(400u16, "Invalid JSON")
     }
-    let src = try { smq_core.SmqStorage.get_source_queue_for_dlq(dlq_name)? } catch { _ => return json_error(404u16, "No source queue found for DLQ") }
-    let moved = try { smq_core.SmqStorage.redrive_messages(dlq_name, ids, src.clone(), now_ms)? } catch { _ => return json_error(500u16, "Failed to redrive messages") }
-    if moved > 0u64 {
-        engine.wait_hub.notify(src)
-    }
-    json_response(200u16, "{\"success\":true,\"moved\":${moved}}")
+    redrive_selected(dlq_name, ids, engine, now_ms)
 }
 
 pub fn handle_api_create_access_key(req: http.Request, now_ms: i64) -> http.Response needs { smq_core.SmqStorage, std.sys.Random } {
@@ -707,4 +726,26 @@ pub fn handle_api_deactivate_access_key(req: http.Request) -> http.Response need
 pub fn handle_api_delete_access_key(id: str) -> http.Response needs { smq_core.SmqStorage } {
     try { smq_core.SmqStorage.delete_access_key(id)? } catch { _ => return json_error(500u16, "Failed to delete access key") }
     json_response(200u16, "{\"success\":true}")
+}
+
+priv fn redrive_selected(dlq_name: str, message_ids: Vec<str>, engine: smq_engine.SmqEngine, now_ms: i64) -> http.Response needs { smq_core.SmqStorage } {
+    let wanted: Set<str> = Set.new()
+    for i in 0u64..message_ids.len() {
+        wanted.insert(message_ids[i].clone())
+    }
+    let dlq_msgs = try {
+        smq_core.SmqStorage.list_messages_for_dashboard(dlq_name, 500u32)?
+    } catch {
+        e => {
+            let err = smq_engine.map_storage_err(e)
+            return json_error(err.status, err.message)
+        }
+    }
+    let selected = dlq_msgs.filter { m => wanted.contains(m.id) }
+    let outcome = try {
+        smq_engine.redrive_to_sources(engine, dlq_name, selected, now_ms)?
+    } catch {
+        e => return json_error(e.status, e.message)
+    }
+    json_response(200u16, "{\"success\":true,\"moved\":${outcome.moved}}")
 }
