@@ -60,14 +60,6 @@ priv fn verify_mcp_auth(
         return true
     }
 
-    if !cfg.admin_username.is_empty()
-        && !cfg.admin_password.is_empty()
-        && smq_core.constant_time_eq(std.bytes.of_str(key_id), std.bytes.of_str(cfg.admin_username))
-        && smq_core.constant_time_eq(std.bytes.of_str(secret), std.bytes.of_str(cfg.admin_password))
-    {
-        return true
-    }
-
     false
 }
 
