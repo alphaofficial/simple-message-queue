@@ -4,7 +4,7 @@ Simple Message Queue includes a built-in Streamable HTTP [Model Context Protocol
 
 ## 1. Create an Access Key
 
-Open the web console → **Access Keys** → **Create Key** (or use `ADMIN_USERNAME` and `ADMIN_PASSWORD`). Pass the pair as `Authorization: Bearer <access_key_id>:<secret_access_key>` (or `X-API-Key`).
+Open the web console → **Access Keys** → **Create Key**. Pass the pair as `Authorization: Bearer <access_key_id>:<secret_access_key>` (or `X-API-Key`). MCP accepts active Access Keys only; the admin login is for the web console and the SQS API.
 
 ## 2. Connect Your Client
 

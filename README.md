@@ -102,7 +102,7 @@ for (const message of Messages) {
 
 ## AI Agents & MCP
 
-Simple Message Queue exposes a built-in Streamable HTTP [MCP](https://modelcontextprotocol.io/) server at `POST /mcp` authenticated with any Access Key (`Authorization: Bearer <key_id>:<secret>`).
+Simple Message Queue exposes a built-in Streamable HTTP [MCP](https://modelcontextprotocol.io/) server at `POST /mcp` authenticated with an active Access Key (`Authorization: Bearer <key_id>:<secret>`).
 
 ```bash
 claude mcp add --transport http smq http://localhost:8080/mcp \

@@ -2,11 +2,32 @@ import { generateTestQueueName, generateFifoTestQueueName, getQueueUrl } from ".
 
 const BASE_URL = getQueueUrl("").replace(/\/$/, "");
 const MCP_URL = `${BASE_URL}/mcp`;
-const AUTH_HEADER = "Bearer test-access-key:test-secret-key";
+const ADMIN_CREDENTIALS = "test-access-key:test-secret-key";
+let accessKeyId = "";
+let accessKey = "";
+
+async function consoleSession(): Promise<string> {
+  const res = await fetch(`${BASE_URL}/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "username=test-access-key&password=test-secret-key",
+  });
+  return res.headers.get("set-cookie")!.split(";")[0];
+}
+
+async function createAccessKey(name: string): Promise<{ accessKeyId: string; secretAccessKey: string }> {
+  const res = await fetch(`${BASE_URL}/api/auth/access-keys`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: await consoleSession() },
+    body: JSON.stringify({ name }),
+  });
+  expect(res.status).toBe(200);
+  return (await res.json()) as { accessKeyId: string; secretAccessKey: string };
+}
 
 async function mcpRaw(
   body: unknown,
-  headers: Record<string, string> = { Authorization: AUTH_HEADER }
+  headers: Record<string, string> = { Authorization: `Bearer ${accessKey}` }
 ): Promise<{ status: number; headers: Headers; text: string; json: any }> {
   const res = await fetch(MCP_URL, {
     method: "POST",
@@ -45,6 +66,12 @@ async function callTool(name: string, args: Record<string, unknown>, id: string 
 }
 
 describe("MCP Server (POST /mcp)", () => {
+  beforeAll(async () => {
+    const key = await createAccessKey("mcp-tests");
+    accessKeyId = key.accessKeyId;
+    accessKey = `${key.accessKeyId}:${key.secretAccessKey}`;
+  });
+
   test("GET /mcp returns 405 Method Not Allowed", async () => {
     const res = await fetch(MCP_URL, { method: "GET" });
     expect(res.status).toBe(405);
@@ -59,7 +86,7 @@ describe("MCP Server (POST /mcp)", () => {
 
     const badAuth = await mcpRaw(
       { jsonrpc: "2.0", id: 1, method: "ping" },
-      { Authorization: "Bearer test-access-key:wrong-secret" }
+      { Authorization: `Bearer ${accessKeyId}:wrong-secret` }
     );
     expect(badAuth.status).toBe(401);
 
@@ -69,7 +96,7 @@ describe("MCP Server (POST /mcp)", () => {
 
     const okApiKey = await mcpRaw(
       { jsonrpc: "2.0", id: "str-id", method: "ping" },
-      { "X-API-Key": "test-access-key:test-secret-key" }
+      { "X-API-Key": accessKey }
     );
     expect(okApiKey.status).toBe(200);
     expect(okApiKey.json).toEqual({ jsonrpc: "2.0", id: "str-id", result: {} });
@@ -304,5 +331,29 @@ describe("MCP Server (POST /mcp)", () => {
     });
     expect(missingRes.status).toBe(200);
     expect(missingRes.json.error.code).toBe(-32002);
+  });
+
+  test.each([
+    ["Authorization", `Bearer ${ADMIN_CREDENTIALS}`],
+    ["X-API-Key", ADMIN_CREDENTIALS],
+  ])("rejects the admin login sent as %s", async (header, value) => {
+    const res = await mcpRaw({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { [header]: value });
+    expect(res.status).toBe(401);
+    expect(res.json.error.code).toBe(-32001);
+  });
+
+  test("rejects a deactivated access key", async () => {
+    const key = await createAccessKey("mcp-deactivated");
+    const headers = { Authorization: `Bearer ${key.accessKeyId}:${key.secretAccessKey}` };
+    const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
+    expect((await mcpRaw(ping, headers)).status).toBe(200);
+
+    const deactivated = await fetch(`${BASE_URL}/api/auth/access-keys/deactivate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: await consoleSession() },
+      body: JSON.stringify({ accessKeyId: key.accessKeyId }),
+    });
+    expect(deactivated.status).toBe(200);
+    expect((await mcpRaw(ping, headers)).status).toBe(401);
   });
 });
